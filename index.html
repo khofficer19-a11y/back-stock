@@ -112,7 +112,7 @@
   .item:hover,.tile:hover{transform:translateY(-2px);box-shadow:0 8px 20px rgba(184,137,43,.22)}
   .item,.card,.tile{border-radius:10px!important}
   .item .q{background:#14110C;color:#E7C874;border-radius:20px;min-width:44px;text-align:center;padding:3px 10px;font-size:17px}
-  .actions{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;max-width:760px;margin:10px auto}
+  .actions{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;max-width:760px;margin:10px auto}
   .actions button{margin:0;padding:20px 6px;border-radius:12px;font-size:14px}
   .actions button i{display:block;font-style:normal;font-size:28px;margin-bottom:6px}
   .live{display:flex;align-items:center;justify-content:center;gap:8px;font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:#6E6552;margin:14px 0 6px}
@@ -130,7 +130,7 @@
   .tl{border-left:2px solid #B8892B;margin:10px 0 0 6px;padding-left:12px}
   .tl>div{position:relative;margin-bottom:12px}
   .tl>div:before{content:'';position:absolute;left:-18px;top:5px;width:9px;height:9px;border-radius:50%;background:#B8892B}
-  @media (max-width:799px){.tiles{grid-template-columns:repeat(2,1fr)}}
+  @media (max-width:799px){.tiles{grid-template-columns:repeat(2,1fr)}.actions{grid-template-columns:repeat(2,1fr)}}
   @media (min-width:800px){nav button{flex:1 1 0}#product>.card{max-width:640px;margin-left:auto;margin-right:auto}}
 </style>
 </head>
@@ -175,9 +175,23 @@
         <button data-go="scan"><i>&#128247;</i>Send to main floor</button>
         <button data-go="recv"><i>&#128230;</i>Receive a PO</button>
         <button data-go="stock"><i>&#128269;</i>Find a product</button>
+        <button data-go="found"><i>&#10133;</i>Add found item</button>
       </div>
       <div class="live">Latest activity</div>
       <div id="feed"></div>
+    </div>
+
+    <div id="tab-found" hidden>
+      <h3>Add found item</h3>
+      <button id="foundScan">Scan barcode</button>
+      <button id="foundStop" class="alt" hidden>Stop camera</button>
+      <div id="foundReader"></div>
+      <label for="foundQ">Or type UPC or name</label>
+      <input id="foundQ" type="search" autocomplete="off">
+      <button id="foundSearch" class="alt">Search</button>
+      <div id="foundResults"></div>
+      <h3>Waiting for approval</h3>
+      <div id="foundList"></div>
     </div>
 
     <div id="tab-scan">
@@ -224,6 +238,8 @@
       <button id="loadBtn" hidden>Add to back stock</button>
       <h3>Loaded POs</h3>
       <div id="poList"></div>
+      <label for="catFile">SalesGent product list (for Add found item)</label>
+      <input id="catFile" type="file" accept=".json,application/json">
     </div>
 
     <div id="product" hidden></div>
@@ -328,12 +344,72 @@
 
   function setTab(t) {
     tab = t; say(''); closeProduct(); stopScan();
-    ['home', 'scan', 'stock', 'recv', 'history', 'po'].forEach(function (x) { $('tab-' + x).hidden = x !== t; });
+    ['home', 'scan', 'stock', 'recv', 'history', 'po', 'found'].forEach(function (x) { $('tab-' + x).hidden = x !== t; });
     Array.prototype.forEach.call(document.querySelectorAll('nav button'), function (b) { b.className = b.getAttribute('data-tab') === t ? 'on' : ''; });
     if (t === 'home') loadHome();
     if (t === 'stock') loadStock();
     if (t === 'recv') loadRecv();
     if (t === 'history' || t === 'po') loadHistory();
+    if (t === 'found') { $('foundQ').value = ''; clear($('foundResults')); loadFound(); }
+  }
+
+  /* ---------- found on the floor ---------- */
+  function loadFound() {
+    api({ action: 'foundList' }).then(drawFound).catch(function (e) { say(e.message); });
+  }
+  function drawFound(d) {
+    var box = $('foundList'); clear(box);
+    if (!d.rows.length) box.appendChild(el('div', { class: 'card' }, 'Nothing waiting.'));
+    d.rows.forEach(function (r) {
+      var card = el('div', { class: 'card' }, pic(r), el('div', {}, r.name), el('div', { class: 'small' }, r.upc),
+        el('b', {}, 'Found: ' + r.qty), el('div', { class: 'small' }, r.person + ', ' + r.at + (r.loc ? ', ' + locText(r.loc) : '')));
+      if (session.role === 'lead') {
+        [[true, 'Approve'], [false, 'Remove']].forEach(function (c) {
+          var id = newId(), b = el('button', c[0] ? {} : { class: 'alt' }, c[1]);
+          b.onclick = function () {
+            run(b, function () {
+              return api({ action: 'decideFound', foundId: r.id, ok: c[0], requestId: id }).then(function (v) { drawFound(v); say(c[0] ? 'Approved. Added to back stock.' : 'Removed.', true); });
+            });
+          };
+          card.appendChild(b);
+        });
+      }
+      box.appendChild(card);
+    });
+  }
+  function findFound(body) {
+    stopScan(); say(''); body.action = 'catalogSearch';
+    api(body).then(function (d) {
+      var box = $('foundResults'); clear(box);
+      if (!d.matches.length) {
+        say(d.listSize === 0 ? 'The SalesGent product list is not loaded yet.' : 'Not in the SalesGent list. It must be created in SalesGent first.');
+        return;
+      }
+      if (d.matches.length === 1) { foundCard(d.matches[0]); return; }
+      d.matches.forEach(function (p) {
+        box.appendChild(el('div', { class: 'item', onclick: function () { say(''); foundCard(p); } },
+          pic(p), el('div', { class: 'txt' }, p.name, el('div', { class: 'small' }, p.upc)), el('div', { class: 'q' }, p.qty)));
+      });
+    }).catch(function (e) { say(e.message); });
+  }
+  function foundCard(p) {
+    var box = $('foundResults'), id = newId(); clear(box);
+    var qty = el('input', { type: 'number', inputmode: 'numeric', min: '1', step: '1', placeholder: 'How many did you find?' });
+    var nums = ['Aisle', 'Section', 'Shelf'].map(function (t) { return el('input', { type: 'number', inputmode: 'numeric', min: '1', max: '99', placeholder: t }); });
+    var add = el('button', {}, session.role === 'lead' ? 'Add to back stock' : 'Send for approval');
+    add.onclick = function () {
+      if (!/^\d+$/.test(qty.value) || Number(qty.value) < 1) { say('Type how many you found (1 or more).'); return; }
+      var parts = nums.map(function (n) { return n.value; }), shelf = parts.join('') ? parts.join('-') : '';
+      run(add, function () {
+        return api({ action: 'addFound', pid: p.pid, qty: qty.value, location: shelf, requestId: id }).then(function (d) {
+          clear(box); $('foundQ').value = ''; loadFound();
+          say(d.pending ? 'Sent. It counts after a lead approves.' : 'Added ' + qty.value + ' to back stock.', true);
+        });
+      });
+    };
+    box.appendChild(el('div', { class: 'card' }, pic(p), el('div', {}, p.name), el('div', { class: 'small' }, p.upc),
+      el('div', { class: 'small' }, 'In the back now: ' + p.qty + (p.loc ? ', ' + locText(p.loc) : '')), qty,
+      el('div', { class: 'small' }, 'Shelf (optional)'), el('div', { class: 'row' }, nums[0], nums[1], nums[2]), add));
   }
 
   /* ---------- receiving check ---------- */
@@ -451,7 +527,7 @@
   }
 
   /* ---------- home ---------- */
-  var VERB = { LOAD: 'Received', RECEIVE: 'Receiving check', RELEASE: 'Sent to main floor', UNDO: 'Returned to backstock', COUNT: 'Count corrected', SHELF: 'Shelf' };
+  var VERB = { LOAD: 'Received', RECEIVE: 'Receiving check', RELEASE: 'Sent to main floor', FOUND: 'Found on floor', UNDO: 'Returned to backstock', COUNT: 'Count corrected', SHELF: 'Shelf' };
 
   function delta(n) { return el('div', { class: 'delta ' + (n < 0 ? 'down' : 'up') }, (n > 0 ? '+' : '') + n); }
 
@@ -517,7 +593,7 @@
         var format = result && result.result && result.result.format ? result.result.format.formatName : '';
         if (navigator.vibrate) navigator.vibrate(80);
         stopScan();
-        if (custom) { custom.onCode(text); return; }
+        if (custom) { custom.onCode(text, format); return; }
         api({ action: 'lookup', code: text, format: format }).then(function (d) {
           if (forPo) {
             var ids = d.matches.map(function (m) { return m.pid; });
@@ -551,7 +627,7 @@
 
   function stopScan() {
     var s = scanner;
-    scanner = null; scanning = false; $('scanBtn').hidden = false; $('stopBtn').hidden = true; $('recvScan').hidden = false; $('recvStop').hidden = true;
+    scanner = null; scanning = false; $('foundScan').hidden = false; $('foundStop').hidden = true; $('scanBtn').hidden = false; $('stopBtn').hidden = true; $('recvScan').hidden = false; $('recvStop').hidden = true;
     if (!s) return;
     try { s.stop().then(function () { s.clear(); }).catch(function () {}); } catch (e) { /* not started yet; handled after start */ }
   }
@@ -838,6 +914,22 @@
     location.href = 'https://wa.me/?text=' + encodeURIComponent('H&K Back Stock: ' + link);
   };
   $('scanBtn').onclick = startScan;
+  $('foundScan').onclick = function () {
+    stopScan(); clear($('foundResults'));
+    startScan({ reader: 'foundReader', onCode: function (text, format) { findFound({ code: text, format: format }); } });
+    $('foundScan').hidden = true; $('foundStop').hidden = false;
+  };
+  $('foundStop').onclick = stopScan;
+  $('foundSearch').onclick = function () { if ($('foundQ').value.trim()) findFound({ q: $('foundQ').value.trim() }); };
+  $('foundQ').onkeydown = function (e) { if (e.key === 'Enter') $('foundSearch').onclick(); };
+  $('catFile').onchange = function () {
+    var f = $('catFile').files[0];
+    if (!f) return;
+    say('Loading the product list...', true);
+    readText(f).then(function (t) { return api({ action: 'loadCatalog', rows: JSON.parse(t) }); })
+      .then(function (d) { $('catFile').value = ''; say('Product list loaded: ' + d.products + ' products.', true); })
+      .catch(function (e) { $('catFile').value = ''; say(e.message); });
+  };
   $('recvScan').onclick = function () { startScan(true); };
   $('recvStop').onclick = stopScan;
   $('recvBack').onclick = function () { stopScan(); say(''); loadRecv(); };
