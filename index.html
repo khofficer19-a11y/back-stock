@@ -57,6 +57,24 @@
   .nopic{display:flex;align-items:center;justify-content:center;font-size:10px;color:#6E6552;text-align:center}
   .item .txt{flex:1;min-width:0}
   .card .pic{display:flex;width:150px;height:150px;margin:0 auto 8px}
+
+  /* phone first; wider screens use the space */
+  nav{flex-wrap:wrap}
+  nav button{flex:1 1 30%}
+  .row input{min-width:0}
+  label input[type=checkbox]{width:auto}
+  @media (min-width:800px){
+    main{max-width:1280px;padding:18px 28px}
+    header img{width:190px}
+    nav{max-width:760px;margin-left:auto;margin-right:auto}
+    nav button{flex:1 1 0}
+    #setup,#login,#product,#tab-po>input,#tab-po>label,#poPreview,#loadBtn,#shareBtn{max-width:560px;margin-left:auto;margin-right:auto;display:block}
+    #scanBtn,#stopBtn,#searchBtn,#recvScan,#recvStop,#recvBack,#q,#filter,#recvFilter,#tab-scan>label,#tab-stock>label,#reader,#recvReader{display:block;max-width:560px;margin-left:auto;margin-right:auto}
+    #stockTotal,#recvCount,#recvTitle,#tab-po>h3{text-align:center}
+    #results,#stockList,#historyList,#recvList,#recvLines,#poList{display:grid;grid-template-columns:repeat(auto-fill,minmax(360px,1fr));gap:12px;align-items:start;margin-top:12px}
+    #results>.item,#stockList>.item,#recvList>.item{border:1px solid #E4D9BC;border-radius:3px;padding:12px;height:100%;background:#fff}
+    #results>.card,#stockList>.card,#historyList>.card,#recvLines>.card,#poList>.card{margin:0}
+  }
 </style>
 </head>
 <body>
@@ -88,6 +106,7 @@
     <nav>
       <button data-tab="scan">Scan</button>
       <button data-tab="stock">Stock</button>
+      <button data-tab="recv">Receiving</button>
       <button data-tab="history">History</button>
       <button data-tab="po" id="poTab" hidden>Load PO</button>
     </nav>
@@ -107,6 +126,20 @@
       <label><input id="showZero" type="checkbox"> Also show items with 0</label>
       <div id="stockTotal" class="small"></div>
       <div id="stockList"></div>
+    </div>
+
+    <div id="tab-recv" hidden>
+      <div id="recvList"></div>
+      <div id="recvOne" hidden>
+        <button id="recvBack" class="alt">All POs</button>
+        <h3 id="recvTitle"></h3>
+        <div id="recvCount" class="small"></div>
+        <button id="recvScan">Scan barcode</button>
+        <button id="recvStop" class="alt" hidden>Stop camera</button>
+        <div id="recvReader"></div>
+        <input id="recvFilter" type="search" placeholder="Or type UPC or name" autocomplete="off">
+        <div id="recvLines"></div>
+      </div>
     </div>
 
     <div id="tab-history" hidden><div id="historyList"></div></div>
@@ -221,19 +254,135 @@
 
   function setTab(t) {
     tab = t; say(''); closeProduct(); stopScan();
-    ['scan', 'stock', 'history', 'po'].forEach(function (x) { $('tab-' + x).hidden = x !== t; });
+    ['scan', 'stock', 'recv', 'history', 'po'].forEach(function (x) { $('tab-' + x).hidden = x !== t; });
     Array.prototype.forEach.call(document.querySelectorAll('nav button'), function (b) { b.className = b.getAttribute('data-tab') === t ? 'on' : ''; });
     if (t === 'stock') loadStock();
+    if (t === 'recv') loadRecv();
     if (t === 'history' || t === 'po') loadHistory();
   }
 
+  /* ---------- receiving check ---------- */
+  var recvPo = null, recvData = [];
+
+  function loadRecv() {
+    recvPo = null; recvData = [];
+    $('recvOne').hidden = true; $('recvList').hidden = false; clear($('recvList'));
+    api({ action: 'recvPos' }).then(function (d) {
+      var box = $('recvList'); clear(box);
+      if (!d.pos.length) box.appendChild(el('div', { class: 'card' }, 'No POs loaded yet.'));
+      d.pos.forEach(function (p) {
+        box.appendChild(el('div', { class: 'item', onclick: function () { openPo(p.po); } },
+          el('div', { class: 'txt' }, el('b', {}, 'PO ' + p.po), el('div', { class: 'small' }, p.at)),
+          el('div', { class: 'small' }, p.counted + ' of ' + p.lines + ' counted' + (p.toApprove ? ', ' + p.toApprove + ' to approve' : ''))));
+      });
+    }).catch(function (e) { say(e.message); });
+  }
+
+  function openPo(po) {
+    say('');
+    api({ action: 'recvLines', po: po }).then(function (d) {
+      recvPo = d.po; recvData = d.lines;
+      $('recvList').hidden = true; $('recvOne').hidden = false;
+      $('recvTitle').textContent = 'PO ' + d.po;
+      $('recvFilter').value = '';
+      drawRecv();
+    }).catch(function (e) { say(e.message); });
+  }
+
+  function lineCard(l) {
+    var lead = session.role === 'lead', id = newId(), appId = newId();
+    var card = el('div', { class: 'card' }, pic(l), el('div', {}, l.name), el('div', { class: 'small' }, l.upc), locBlock(l));
+    if (l.counted !== null) card.appendChild(el('div', {}, 'Counted: ' + l.counted + ' (' + l.by + ')'));
+    if (lead) {
+      card.appendChild(el('div', {}, 'PO quantity: ' + l.ordered));
+      if (l.diff) card.appendChild(el('div', { class: 'msg err' }, (l.diff < 0 ? 'Short ' + (-l.diff) : 'Extra ' + l.diff) + (l.approved ? ' - approved' : '')));
+      else if (l.diff === 0) card.appendChild(el('div', { class: 'msg ok' }, 'Matches the PO'));
+    }
+    if (l.approved) return card;
+    var n = el('input', { type: 'number', inputmode: 'numeric', min: '0', step: '1', placeholder: 'How many arrived?' });
+    var save = el('button', {}, l.counted === null ? 'Save count' : 'Change count');
+    save.onclick = function () {
+      if (!/^\d+$/.test(n.value)) { say('Type how many arrived (0 or more).'); return; }
+      run(save, function () {
+        return api({ action: 'check', po: recvPo, pid: l.pid, counted: n.value, requestId: id }).then(function (v) { updateLine(v); say('Saved.', true); });
+      });
+    };
+    card.appendChild(n); card.appendChild(save);
+    if (lead && l.diff) {
+      var ok = el('button', { class: 'alt' }, 'Approve ' + (l.diff < 0 ? 'shortage' : 'extra'));
+      ok.onclick = function () {
+        run(ok, function () {
+          return api({ action: 'approve', po: recvPo, pid: l.pid, counted: l.counted, requestId: appId }).then(function (v) { updateLine(v); say('Approved. Back stock updated.', true); });
+        });
+      };
+      card.appendChild(ok);
+    }
+    return card;
+  }
+
+  function updateLine(v) {
+    recvData = recvData.map(function (l) { return l.pid === v.pid ? v : l; });
+    $('recvFilter').value = '';
+    drawRecv();
+  }
+
+  function drawRecv() {
+    var box = $('recvLines'), words = $('recvFilter').value.toLowerCase().split(/\s+/).filter(Boolean);
+    clear(box);
+    var rows = recvData.filter(function (l) {
+      var hay = (l.name + ' ' + l.upc).toLowerCase();
+      return words.every(function (w) { return hay.indexOf(w) >= 0; });
+    });
+    /* not counted first; for a lead, differences waiting for approval on top */
+    var rank = function (l) { return session.role === 'lead' && l.diff && !l.approved ? 0 : l.counted === null ? 1 : 2; };
+    rows.sort(function (a, b) { return rank(a) - rank(b); });
+    $('recvCount').textContent = recvData.filter(function (l) { return l.counted !== null; }).length + ' of ' + recvData.length + ' counted';
+    rows.slice(0, 30).forEach(function (l) { box.appendChild(lineCard(l)); });
+    if (rows.length > 30) box.appendChild(el('div', { class: 'small' }, 'Showing 30 of ' + rows.length + '. Scan or type to find the others.'));
+    if (!rows.length) box.appendChild(el('div', { class: 'card' }, 'Not on this PO.'));
+  }
+
+  /* ---------- shelf location ---------- */
+  function locText(loc) {
+    if (!loc) return 'No shelf yet';
+    return loc.split(', ').map(function (l) { var x = l.split('-'); return 'Aisle ' + x[0] + ', Section ' + x[1] + ', Shelf ' + x[2]; }).join(' and ');
+  }
+
+  function locBlock(p) {
+    var label = el('b', {}, locText(p.loc)), body = el('div', { hidden: '' });
+    var open = el('button', { class: 'alt' }, p.loc ? 'Change shelf' : 'Put on a shelf');
+    var readerId = 'loc_' + p.pid, reader = el('div', { id: readerId });
+    var add = el('input', { type: 'checkbox' });
+    var scan = el('button', {}, 'Scan shelf label');
+    var nums = ['Aisle', 'Section', 'Shelf'].map(function (t) { return el('input', { type: 'number', inputmode: 'numeric', min: '1', max: '99', placeholder: t }); });
+    var typed = el('button', { class: 'alt' }, 'Save typed shelf');
+    function save(button, code) {
+      var mode = add.checked ? 'add' : 'set';
+      run(button, function () {
+        return api({ action: 'setLoc', pid: p.pid, location: code, mode: mode, requestId: newId() }).then(function (d) {
+          p.loc = d.loc; label.textContent = locText(d.loc); body.hidden = true; open.textContent = 'Change shelf';
+          say('Shelf saved: ' + locText(d.loc), true);
+        });
+      });
+    }
+    open.onclick = function () { body.hidden = !body.hidden; if (body.hidden) stopScan(); };
+    scan.onclick = function () { stopScan(); startScan({ reader: readerId, onCode: function (text) { save(scan, text); } }); };
+    typed.onclick = function () { save(typed, nums[0].value + '-' + nums[1].value + '-' + nums[2].value); };
+    body.appendChild(scan); body.appendChild(reader);
+    body.appendChild(el('div', { class: 'row' }, nums[0], nums[1], nums[2]));
+    body.appendChild(typed);
+    body.appendChild(el('label', {}, add, ' It is also still on the old shelf'));
+    return el('div', {}, el('div', { class: 'small' }, 'Location'), label, open, body);
+  }
+
   /* ---------- camera ---------- */
-  function startScan() {
-    say(''); closeProduct(); clear($('results'));
+  function startScan(opt) {
+    var forPo = opt === true, custom = opt && opt.onCode ? opt : null;
+    say(''); if (!forPo && !custom) { closeProduct(); clear($('results')); }
     if (!window.Html5Qrcode) { say('The scanner did not load. Check the internet and reload. You can still type the code.'); return; }
     var F = Html5QrcodeSupportedFormats;
-    scanner = new Html5Qrcode('reader', { formatsToSupport: [F.UPC_A, F.UPC_E, F.EAN_13, F.EAN_8, F.CODE_128, F.ITF], verbose: false });
-    scanning = true; $('scanBtn').hidden = true; $('stopBtn').hidden = false;
+    scanner = new Html5Qrcode(custom ? custom.reader : forPo ? 'recvReader' : 'reader', { formatsToSupport: [F.UPC_A, F.UPC_E, F.EAN_13, F.EAN_8, F.CODE_128, F.ITF], verbose: false });
+    scanning = true; $(forPo ? 'recvScan' : 'scanBtn').hidden = true; $(forPo ? 'recvStop' : 'stopBtn').hidden = false;
     var done = false, current = scanner;
     current.start({ facingMode: 'environment' },
       { fps: 10, qrbox: function (w, h) { return { width: Math.floor(w * 0.9), height: Math.floor(h * 0.45) }; } },
@@ -243,7 +392,21 @@
         var format = result && result.result && result.result.format ? result.result.format.formatName : '';
         if (navigator.vibrate) navigator.vibrate(80);
         stopScan();
+        if (custom) { custom.onCode(text); return; }
         api({ action: 'lookup', code: text, format: format }).then(function (d) {
+          if (forPo) {
+            var ids = d.matches.map(function (m) { return m.pid; });
+            var hit = recvData.filter(function (l) { return ids.indexOf(l.pid) >= 0; })[0];
+            if (!hit) { say('Code ' + d.code + ' is not on this PO.'); return; }
+            $('recvFilter').value = hit.upc.split(', ')[0];
+            drawRecv();
+            return;
+          }
+          if (d.shelf) {
+            listProducts($('results'), d.matches, 'scan');
+            say(locText(d.shelf) + ': ' + d.matches.length + ' products', true);
+            return;
+          }
           if (d.matches.length === 1) openProduct(d.matches[0], 'scan');
           else if (d.matches.length) listProducts($('results'), d.matches, 'scan');
           else { $('q').value = d.code; say('Code ' + d.code + ' is not in back stock. Scan again or type the name.'); }
@@ -256,14 +419,14 @@
         try { current.stop().then(function () { current.clear(); }).catch(function () {}); } catch (e) { /* already stopped */ }
       }
     }).catch(function () {
-      if (current === scanner) { scanning = false; scanner = null; $('scanBtn').hidden = false; $('stopBtn').hidden = true; }
+      if (current === scanner) { scanning = false; scanner = null; $('scanBtn').hidden = false; $('stopBtn').hidden = true; $('recvScan').hidden = false; $('recvStop').hidden = true; }
       say('Camera did not open. Allow the camera for this page, or type the code.');
     });
   }
 
   function stopScan() {
     var s = scanner;
-    scanner = null; scanning = false; $('scanBtn').hidden = false; $('stopBtn').hidden = true;
+    scanner = null; scanning = false; $('scanBtn').hidden = false; $('stopBtn').hidden = true; $('recvScan').hidden = false; $('recvStop').hidden = true;
     if (!s) return;
     try { s.stop().then(function () { s.clear(); }).catch(function () {}); } catch (e) { /* not started yet; handled after start */ }
   }
@@ -279,7 +442,7 @@
     products.forEach(function (p) {
       box.appendChild(el('div', { class: 'item', onclick: function () { say(''); openProduct(p, how); } },
         pic(p),
-        el('div', { class: 'txt' }, p.name, el('div', { class: 'small' }, p.upc)),
+        el('div', { class: 'txt' }, p.name, el('div', { class: 'small' }, p.upc), p.loc ? el('div', { class: 'small' }, locText(p.loc)) : null),
         el('div', { class: 'q' }, p.qty)));
     });
   }
@@ -298,7 +461,7 @@
 
     var card = el('div', { class: 'card' },
       pic(p), el('div', {}, p.name), el('div', { class: 'small' }, p.upc),
-      el('div', { class: 'small' }, 'In the back'), el('div', { class: 'big' }, p.qty));
+      el('div', { class: 'small' }, 'In the back'), el('div', { class: 'big' }, p.qty), locBlock(p));
 
     if (p.qty > 0) {
       var number = el('input', { type: 'number', inputmode: 'numeric', min: '1', max: String(p.qty), step: '1', placeholder: 'How many?' });
@@ -363,7 +526,7 @@
   function drawStock() {
     var words = $('filter').value.toLowerCase().split(/\s+/).filter(Boolean), zero = $('showZero').checked;
     var rows = allProducts.filter(function (p) {
-      var hay = (p.name + ' ' + p.upc).toLowerCase();
+      var hay = (p.name + ' ' + p.upc + ' ' + locText(p.loc)).toLowerCase();
       return (zero || p.qty > 0) && words.every(function (w) { return hay.indexOf(w) >= 0; });
     });
     $('stockTotal').textContent = rows.length + ' products, ' + rows.reduce(function (n, p) { return n + p.qty; }, 0) + ' units';
@@ -486,6 +649,10 @@
     location.href = 'https://wa.me/?text=' + encodeURIComponent('H&K Back Stock: ' + link);
   };
   $('scanBtn').onclick = startScan;
+  $('recvScan').onclick = function () { startScan(true); };
+  $('recvStop').onclick = stopScan;
+  $('recvBack').onclick = function () { stopScan(); say(''); loadRecv(); };
+  $('recvFilter').oninput = drawRecv;
   $('stopBtn').onclick = stopScan;
   function search() {
     var q = $('q').value.trim();
