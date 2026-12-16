@@ -127,6 +127,11 @@
   .chips{display:flex;flex-wrap:wrap;gap:6px;justify-content:center;margin:8px 0}
   .chips button{width:auto;margin:0;padding:8px 14px;border-radius:20px;background:#fff;color:#14110C;border:1px solid #D9B65C;box-shadow:none;font-size:13px}
   .chips button.on{background:#14110C;color:#E7C874}
+  .item.sel{outline:3px solid #B8892B;background:#F4EBD4}
+  .item .tick{font-size:22px;width:26px;text-align:center}
+  #selBar{position:sticky;bottom:0;z-index:6;background:#14110C;border-radius:12px;padding:8px;margin-top:8px}
+  #selBar button{margin:4px 0}
+  .qtyRow input{width:110px;flex:0 0 110px}
   .tl{border-left:2px solid #B8892B;margin:10px 0 0 6px;padding-left:12px}
   .tl>div{position:relative;margin-bottom:12px}
   .tl>div:before{content:'';position:absolute;left:-18px;top:5px;width:9px;height:9px;border-radius:50%;background:#B8892B}
@@ -162,7 +167,7 @@
   <section id="app" hidden>
     <nav>
       <button data-tab="home"><i>&#127968;</i>Home</button>
-      <button data-tab="scan"><i>&#128247;</i>Scan</button>
+      <button data-tab="scan"><i>&#128666;</i>Send out</button>
       <button data-tab="stock"><i>&#128230;</i>Stock</button>
       <button data-tab="recv"><i>&#9989;</i>Receiving</button>
       <button data-tab="history"><i>&#128337;</i>History</button>
@@ -172,7 +177,7 @@
     <div id="tab-home" hidden>
       <div id="homeTiles" class="tiles"></div>
       <div class="actions">
-        <button data-go="scan"><i>&#128247;</i>Send to main floor</button>
+        <button data-go="scan"><i>&#128666;</i>Send to main floor</button>
         <button data-go="recv"><i>&#128230;</i>Receive a PO</button>
         <button data-go="stock"><i>&#128269;</i>Find a product</button>
         <button data-go="found"><i>&#10133;</i>Add found item</button>
@@ -195,6 +200,8 @@
     </div>
 
     <div id="tab-scan">
+      <button id="poSendBtn">&#128666; Send a whole PO</button>
+      <div id="poSendList"></div>
       <button id="scanBtn">Scan barcode</button>
       <button id="stopBtn" class="alt" hidden>Stop camera</button>
       <div id="reader"></div>
@@ -209,9 +216,12 @@
       <button id="printStock" class="alt">Print report</button>
       <input id="filter" type="search" placeholder="Filter by name or code" autocomplete="off">
       <div id="chips" class="chips"></div>
+      <button id="selectBtn" class="alt">Select several items</button>
+      <button id="selectAll" class="alt" hidden>Select all in this list</button>
       <div id="stockTotal" class="small"></div>
       <div id="stockList"></div>
       <button id="moreBtn" class="alt" hidden>Show more</button>
+      <div id="selBar" hidden><button id="selSend"></button><button id="selClear" class="alt">Clear</button></div>
     </div>
 
     <div id="tab-recv" hidden>
@@ -637,11 +647,96 @@
     if (!p.img) return el('div', { class: 'pic nopic' }, 'No photo');
     return el('img', { class: 'pic', src: p.img, alt: '', loading: 'lazy' });
   }
+  /* ---------- send many at once ---------- */
+  var selecting = false, picked = {};
+  function selBar() {
+    var n = Object.keys(picked).length;
+    $('selBar').hidden = !selecting || !n;
+    $('selSend').textContent = 'Send ' + n + (n === 1 ? ' item' : ' items') + ' to main floor';
+    $('selectAll').hidden = !selecting;
+    $('selectBtn').textContent = selecting ? 'Stop selecting' : 'Select several items';
+  }
+  function endSelect() { selecting = false; picked = {}; selBar(); }
+
+  function review(title, items, po) {
+    stopScan(); say('');
+    var box = $('product'), id = newId(), rows = [];
+    clear(box); box.hidden = false; $('tab-' + tab).hidden = true;
+    var total = el('h3', {}), go = el('button', {});
+    function sum() {
+      var units = rows.reduce(function (n, r) { return n + (Number(r.input.value) || 0); }, 0);
+      total.textContent = rows.length + ' products, ' + units + ' units';
+      go.textContent = 'Send ' + units + ' units to main floor';
+      go.removeAttribute('data-sure');
+    }
+    box.appendChild(el('h3', {}, title));
+    box.appendChild(el('div', { class: 'small' }, 'Change a quantity, or remove a line. 0 is skipped.'));
+    items.forEach(function (p) {
+      var input = el('input', { type: 'number', inputmode: 'numeric', min: '0', max: String(p.qty), value: String(p.send) });
+      var row = { pid: p.pid, input: input };
+      var card = el('div', { class: 'card' }, pic(p), el('div', {}, p.name), el('div', { class: 'small' }, p.upc + ', in the back: ' + p.qty + (p.loc ? ', ' + locText(p.loc) : '')));
+      var drop = el('button', { class: 'alt' }, 'Remove');
+      drop.onclick = function () { rows.splice(rows.indexOf(row), 1); box.removeChild(card); sum(); };
+      input.oninput = sum;
+      card.appendChild(el('div', { class: 'row qtyRow' }, input, drop));
+      rows.push(row); box.appendChild(card);
+    });
+    go.onclick = function () {
+      var list = rows.filter(function (r) { return Number(r.input.value) > 0; }).map(function (r) { return { pid: r.pid, qty: r.input.value }; });
+      if (!list.length) { say('Nothing to send.'); return; }
+      if (!go.getAttribute('data-sure')) { go.setAttribute('data-sure', '1'); go.textContent = 'Tap again to confirm'; return; }
+      run(go, function () {
+        return api({ action: 'releaseMany', items: list, po: po || '', requestId: id }).then(function (d) { afterBatch(d); });
+      });
+    };
+    box.appendChild(total); box.appendChild(go);
+    box.appendChild(el('button', { class: 'alt', onclick: function () { say(''); closeProduct(); } }, 'Back'));
+    sum(); window.scrollTo(0, 0);
+  }
+
+  function afterBatch(d) {
+    var box = $('product'), undoId = newId();
+    clear(box); endSelect(); allProducts = []; localStorage.removeItem('bs_stock');
+    say('Sent ' + d.units + ' units (' + d.lines + ' products) to the main floor.', true);
+    var undo = el('button', { class: 'alt' }, 'Undo all of it');
+    undo.onclick = function () {
+      run(undo, function () {
+        return api({ action: 'undoBatch', batch: d.batch, requestId: undoId }).then(function () { say('Undone. Everything is back in backstock.', true); undo.hidden = true; });
+      });
+    };
+    box.appendChild(el('div', { class: 'card' }, undo, el('button', { onclick: function () { say(''); closeProduct(); if (tab === 'stock') loadStock(); } }, 'Done')));
+  }
+
+  function showPoSend() {
+    var box = $('poSendList');
+    if (box.firstChild) { clear(box); return; }
+    api({ action: 'recvPos' }).then(function (d) {
+      clear(box);
+      if (!d.pos.length) box.appendChild(el('div', { class: 'card' }, 'No POs loaded yet.'));
+      d.pos.forEach(function (p) {
+        box.appendChild(el('div', { class: 'item', onclick: function () {
+          say('');
+          api({ action: 'poSend', po: p.po }).then(function (v) {
+            if (!v.items.length) { say('Nothing from PO ' + v.po + ' is left in the back.'); return; }
+            clear(box); review('Send PO ' + v.po, v.items, v.po);
+          }).catch(function (e) { say(e.message); });
+        } }, el('div', { class: 'txt' }, el('b', {}, 'PO ' + p.po), el('div', { class: 'small' }, p.at)), el('div', { class: 'small' }, p.lines + ' lines')));
+      });
+    }).catch(function (e) { say(e.message); });
+  }
+
   function listProducts(box, products, how) {
     clear(box);
     if (!products.length) { box.appendChild(el('div', { class: 'card' }, 'Nothing found.')); return; }
     products.forEach(function (p) {
-      box.appendChild(el('div', { class: 'item', onclick: function () { say(''); openProduct(p, how); } },
+      var tick = box.id === 'stockList' && selecting;
+      box.appendChild(el('div', { class: 'item' + (tick && picked[p.pid] ? ' sel' : ''), onclick: function () {
+          say('');
+          if (!tick) { openProduct(p, how); return; }
+          if (picked[p.pid]) delete picked[p.pid]; else if (p.qty > 0) picked[p.pid] = p;
+          drawStock();
+        } },
+        tick ? el('div', { class: 'tick' }, picked[p.pid] ? '\u2611' : '\u2610') : null,
         pic(p),
         el('div', { class: 'txt' }, p.name, el('div', { class: 'small' }, p.upc), p.loc ? el('div', { class: 'small' }, locText(p.loc)) : null),
         el('div', { class: 'q' }, p.qty)));
@@ -761,6 +856,7 @@
     });
     listProducts($('stockList'), rows.slice(0, shown), 'typed');
     $('moreBtn').hidden = rows.length <= shown;
+    selBar();
   }
 
   /* ---------- printed report ---------- */
@@ -914,6 +1010,14 @@
     location.href = 'https://wa.me/?text=' + encodeURIComponent('H&K Back Stock: ' + link);
   };
   $('scanBtn').onclick = startScan;
+  $('poSendBtn').onclick = showPoSend;
+  $('selectBtn').onclick = function () { if (selecting) endSelect(); else selecting = true; drawStock(); };
+  $('selectAll').onclick = function () { filtered().slice(0, 300).forEach(function (p) { if (p.qty > 0) picked[p.pid] = p; }); drawStock(); };
+  $('selClear').onclick = function () { picked = {}; drawStock(); };
+  $('selSend').onclick = function () {
+    var items = Object.keys(picked).map(function (k) { var p = picked[k]; p.send = p.qty; return p; });
+    review('Send selected items', items, '');
+  };
   $('foundScan').onclick = function () {
     stopScan(); clear($('foundResults'));
     startScan({ reader: 'foundReader', onCode: function (text, format) { findFound({ code: text, format: format }); } });
