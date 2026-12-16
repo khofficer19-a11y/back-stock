@@ -98,6 +98,40 @@
     #report .sign{display:flex;gap:40px;margin-top:34px}
     #report .sign div{flex:1;border-top:1px solid #14110C;padding-top:4px}
   }
+
+  /* luxury dashboard */
+  header{background:linear-gradient(160deg,#14110C 0%,#2A2318 100%);color:#E7C874;border-bottom:3px solid #B8892B;padding:16px 12px 12px}
+  header img{background:#FBF8F0;border-radius:6px;padding:6px 14px}
+  header h1{color:#F4EBD4}
+  header #who{color:#D9B65C}
+  header button{color:#D9B65C;border-color:#B8892B}
+  nav{position:sticky;top:0;z-index:5;background:#FBF8F0;padding:8px 0}
+  nav button{display:flex;flex-direction:column;align-items:center;gap:2px;border-radius:8px}
+  nav button i{font-style:normal;font-size:19px;line-height:1}
+  .item,.card,.tile{transition:transform .15s,box-shadow .15s;box-shadow:0 1px 4px rgba(20,17,12,.07)}
+  .item:hover,.tile:hover{transform:translateY(-2px);box-shadow:0 8px 20px rgba(184,137,43,.22)}
+  .item,.card,.tile{border-radius:10px!important}
+  .item .q{background:#14110C;color:#E7C874;border-radius:20px;min-width:44px;text-align:center;padding:3px 10px;font-size:17px}
+  .actions{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;max-width:760px;margin:10px auto}
+  .actions button{margin:0;padding:20px 6px;border-radius:12px;font-size:14px}
+  .actions button i{display:block;font-style:normal;font-size:28px;margin-bottom:6px}
+  .live{display:flex;align-items:center;justify-content:center;gap:8px;font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:#6E6552;margin:14px 0 6px}
+  .live:before{content:'';width:8px;height:8px;border-radius:50%;background:#2F7D32;animation:pulse 1.6s infinite}
+  @keyframes pulse{0%{box-shadow:0 0 0 0 rgba(47,125,50,.6)}100%{box-shadow:0 0 0 10px rgba(47,125,50,0)}}
+  #feed{max-width:760px;margin:0 auto}
+  .ev{display:flex;gap:10px;align-items:center;background:#fff;border:1px solid #E4D9BC;border-radius:10px;padding:10px;margin:8px 0}
+  .ev .pic{width:44px;height:44px;flex-basis:44px}
+  .ev .txt{flex:1;min-width:0}
+  .delta{font-weight:700;font-family:Georgia,serif;font-size:19px;white-space:nowrap}
+  .up{color:#2F5A1E}.down{color:#8B1A1A}
+  .chips{display:flex;flex-wrap:wrap;gap:6px;justify-content:center;margin:8px 0}
+  .chips button{width:auto;margin:0;padding:8px 14px;border-radius:20px;background:#fff;color:#14110C;border:1px solid #D9B65C;box-shadow:none;font-size:13px}
+  .chips button.on{background:#14110C;color:#E7C874}
+  .tl{border-left:2px solid #B8892B;margin:10px 0 0 6px;padding-left:12px}
+  .tl>div{position:relative;margin-bottom:12px}
+  .tl>div:before{content:'';position:absolute;left:-18px;top:5px;width:9px;height:9px;border-radius:50%;background:#B8892B}
+  @media (max-width:799px){.tiles{grid-template-columns:repeat(2,1fr)}}
+  @media (min-width:800px){nav button{flex:1 1 0}#product>.card{max-width:640px;margin-left:auto;margin-right:auto}}
 </style>
 </head>
 <body>
@@ -127,12 +161,24 @@
 
   <section id="app" hidden>
     <nav>
-      <button data-tab="scan">Scan</button>
-      <button data-tab="stock">Stock</button>
-      <button data-tab="recv">Receiving</button>
-      <button data-tab="history">History</button>
-      <button data-tab="po" id="poTab" hidden>Load PO</button>
+      <button data-tab="home"><i>&#127968;</i>Home</button>
+      <button data-tab="scan"><i>&#128247;</i>Scan</button>
+      <button data-tab="stock"><i>&#128230;</i>Stock</button>
+      <button data-tab="recv"><i>&#9989;</i>Receiving</button>
+      <button data-tab="history"><i>&#128337;</i>History</button>
+      <button data-tab="po" id="poTab" hidden><i>&#11014;&#65039;</i>Load PO</button>
     </nav>
+
+    <div id="tab-home" hidden>
+      <div id="homeTiles" class="tiles"></div>
+      <div class="actions">
+        <button data-go="scan"><i>&#128247;</i>Send to main floor</button>
+        <button data-go="recv"><i>&#128230;</i>Receive a PO</button>
+        <button data-go="stock"><i>&#128269;</i>Find a product</button>
+      </div>
+      <div class="live">Latest activity</div>
+      <div id="feed"></div>
+    </div>
 
     <div id="tab-scan">
       <button id="scanBtn">Scan barcode</button>
@@ -148,7 +194,7 @@
       <div id="tiles" class="tiles"></div>
       <button id="printStock" class="alt">Print report</button>
       <input id="filter" type="search" placeholder="Filter by name or code" autocomplete="off">
-      <label><input id="showZero" type="checkbox"> Also show items with 0</label>
+      <div id="chips" class="chips"></div>
       <div id="stockTotal" class="small"></div>
       <div id="stockList"></div>
       <button id="moreBtn" class="alt" hidden>Show more</button>
@@ -274,7 +320,7 @@
 
   function signOut() {
     stopScan();
-    session = null; localStorage.removeItem('bs_session'); localStorage.removeItem('bs_stock'); clear($('tiles'));
+    session = null; localStorage.removeItem('bs_session'); localStorage.removeItem('bs_stock'); localStorage.removeItem('bs_home'); clear($('tiles')); clear($('homeTiles')); clear($('feed'));
     clear($('results')); clear($('stockList')); clear($('historyList')); clear($('poList')); closeProduct();
     allProducts = []; resetPo();
     show();
@@ -282,8 +328,9 @@
 
   function setTab(t) {
     tab = t; say(''); closeProduct(); stopScan();
-    ['scan', 'stock', 'recv', 'history', 'po'].forEach(function (x) { $('tab-' + x).hidden = x !== t; });
+    ['home', 'scan', 'stock', 'recv', 'history', 'po'].forEach(function (x) { $('tab-' + x).hidden = x !== t; });
     Array.prototype.forEach.call(document.querySelectorAll('nav button'), function (b) { b.className = b.getAttribute('data-tab') === t ? 'on' : ''; });
+    if (t === 'home') loadHome();
     if (t === 'stock') loadStock();
     if (t === 'recv') loadRecv();
     if (t === 'history' || t === 'po') loadHistory();
@@ -401,6 +448,56 @@
     body.appendChild(typed);
     body.appendChild(el('label', {}, add, ' It is also still on the old shelf'));
     return el('div', {}, el('div', { class: 'small' }, 'Location'), label, open, body);
+  }
+
+  /* ---------- home ---------- */
+  var VERB = { LOAD: 'Received', RECEIVE: 'Receiving check', RELEASE: 'Sent to main floor', UNDO: 'Returned to backstock', COUNT: 'Count corrected', SHELF: 'Shelf' };
+
+  function delta(n) { return el('div', { class: 'delta ' + (n < 0 ? 'down' : 'up') }, (n > 0 ? '+' : '') + n); }
+
+  function loadHome() {
+    var saved = null;
+    try { saved = JSON.parse(localStorage.getItem('bs_home') || 'null'); } catch (e) { saved = null; }
+    if (saved) drawHome(saved);
+    api({ action: 'home' }).then(function (d) {
+      try { localStorage.setItem('bs_home', JSON.stringify(d)); } catch (e) { /* storage full */ }
+      drawHome(d);
+    }).catch(function (e) { say(e.message); });
+  }
+
+  function drawHome(d) {
+    clear($('homeTiles'));
+    [['Products', d.products], ['Units in back', d.units], ['Sent today', d.sentToday], ['No shelf yet', d.noShelf]].forEach(function (t) {
+      $('homeTiles').appendChild(el('div', { class: 'tile' }, el('b', {}, t[1]), el('span', {}, t[0])));
+    });
+    var box = $('feed'); clear(box);
+    d.feed.forEach(function (r) {
+      box.appendChild(el('div', { class: 'ev' }, r.img ? pic(r) : el('div', { class: 'pic nopic' }, r.action === 'LOAD' ? 'PO' : ''),
+        el('div', { class: 'txt' }, r.name, el('div', { class: 'small' }, (VERB[r.action] || r.action) + ' by ' + r.person + ', ' + r.at)), delta(r.change)));
+    });
+  }
+
+  /* ---------- one item's history ---------- */
+  function historyBlock(p) {
+    var out = el('div', {}), btn = el('button', { class: 'alt' }, 'History of this item');
+    btn.onclick = function () {
+      run(btn, function () {
+        return api({ action: 'itemHistory', pid: p.pid }).then(function (d) {
+          clear(out);
+          out.appendChild(el('div', { class: 'tiles' },
+            el('div', { class: 'tile' }, el('b', {}, d.received), el('span', {}, 'Received')),
+            el('div', { class: 'tile' }, el('b', {}, d.sent), el('span', {}, 'Sent to main'))));
+          var tl = el('div', { class: 'tl' });
+          d.rows.forEach(function (r) {
+            var head = r.action === 'SHELF' ? 'Put on ' + locText(r.loc) : (VERB[r.action] || r.action) + (r.po ? ' (PO ' + r.po + ')' : '') + '  ' + (r.change > 0 ? '+' : '') + r.change;
+            tl.appendChild(el('div', {}, el('b', {}, head), el('div', { class: 'small' }, r.person + ', ' + r.at + (r.action === 'SHELF' ? '' : ', left in back: ' + r.after) + (r.note && r.action !== 'RELEASE' ? ', ' + r.note : ''))));
+          });
+          out.appendChild(tl);
+          btn.hidden = true;
+        });
+      });
+    };
+    return el('div', {}, btn, out);
   }
 
   /* ---------- camera ---------- */
@@ -522,7 +619,8 @@
       card.appendChild(counted); card.appendChild(note); card.appendChild(save);
     }
 
-    card.appendChild(el('button', { class: 'alt', onclick: function () { say(''); closeProduct(); if (tab === 'stock') loadStock(); } }, 'Back'));
+    card.appendChild(historyBlock(p));
+    card.appendChild(el('button', { class: 'alt', onclick: function () { say(''); closeProduct(); if (tab === 'stock') loadStock(); if (tab === 'home') loadHome(); } }, 'Back'));
     box.appendChild(card);
   }
 
@@ -561,13 +659,22 @@
     }).catch(function (e) { say(e.message); });
   }
   function filtered() {
-    var words = $('filter').value.toLowerCase().split(/\s+/).filter(Boolean), zero = $('showZero').checked;
+    var words = $('filter').value.toLowerCase().split(/\s+/).filter(Boolean);
     return allProducts.filter(function (p) {
+      var keep = chip === 'empty' ? p.qty === 0 : p.qty > 0 && (chip !== 'noshelf' || !p.loc) && (chip !== 'low' || p.qty <= 2);
       var hay = (p.name + ' ' + p.upc + ' ' + locText(p.loc)).toLowerCase();
-      return (zero || p.qty > 0) && words.every(function (w) { return hay.indexOf(w) >= 0; });
+      return keep && words.every(function (w) { return hay.indexOf(w) >= 0; });
+    }).sort(function (a, b) { return chip === 'most' ? b.qty - a.qty : 0; });
+  }
+  var chip = 'all';
+  function drawChips() {
+    clear($('chips'));
+    [['all', 'All'], ['most', 'Most stock'], ['low', 'Low (2 or less)'], ['noshelf', 'No shelf'], ['empty', 'Empty']].forEach(function (c) {
+      $('chips').appendChild(el('button', { class: chip === c[0] ? 'on' : '', onclick: function () { chip = c[0]; shown = 40; drawStock(); } }, c[1]));
     });
   }
   function drawStock() {
+    drawChips();
     var rows = filtered(), units = rows.reduce(function (n, p) { return n + p.qty; }, 0);
     $('stockTotal').textContent = rows.length + ' products, ' + units + ' units';
     var have = allProducts.filter(function (p) { return p.qty > 0; });
@@ -708,7 +815,7 @@
         localStorage.setItem('bs_session', JSON.stringify(d));
         localStorage.setItem('bs_name', d.name);
         $('pin').value = ''; $('pin2').value = ''; creatingPin = false; $('pin2Box').hidden = true;
-        show(); setTab('scan');
+        show(); setTab('home');
       }).catch(function (e) {
         if (e.code === 'NO_PIN') { creatingPin = true; $('pin2Box').hidden = false; }
         throw e;
@@ -748,12 +855,12 @@
   $('moreBtn').onclick = function () { shown += 40; drawStock(); };
   $('printStock').onclick = printStock;
   $('printRecv').onclick = printRecv;
-  $('showZero').onchange = drawStock;
+  Array.prototype.forEach.call(document.querySelectorAll('[data-go]'), function (b) { b.onclick = function () { setTab(b.getAttribute('data-go')); }; });
   Array.prototype.forEach.call(document.querySelectorAll('nav button'), function (b) { b.onclick = function () { setTab(b.getAttribute('data-tab')); }; });
   document.addEventListener('visibilitychange', function () { if (document.hidden) stopScan(); });
 
   show();
-  if (session && apiUrl()) setTab('scan');
+  if (session && apiUrl()) setTab('home');
 }());
 </script>
 </body>
