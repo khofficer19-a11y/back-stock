@@ -132,6 +132,20 @@
   #selBar{position:sticky;bottom:0;z-index:6;background:#14110C;border-radius:12px;padding:8px;margin-top:8px}
   #selBar button{margin:4px 0}
   .qtyRow input{width:110px;flex:0 0 110px}
+  /* bulk receive / bulk send */
+  .sbar{position:sticky;bottom:0;z-index:6;background:#14110C;border-radius:12px;padding:8px;margin-top:8px}
+  .sbar button{margin:4px 0}
+  .sbar .small{color:#E7C874;text-align:center;word-break:normal}
+  .prog{height:10px;background:#E4D9BC;border-radius:6px;overflow:hidden;margin:6px 0}
+  .prog i{display:block;height:100%;background:#B8892B;width:0}
+  .card.sel{outline:3px solid #B8892B;background:#F4EBD4}
+  .tickRow{display:flex;align-items:center;gap:8px;font-weight:700;cursor:pointer;padding:4px 0 8px;font-size:15px}
+  .tickRow .tick{font-size:26px;line-height:1}
+  .selTools{display:flex;gap:8px}
+  .selTools button{margin:5px 0}
+  #recvTools .tiles{max-width:none}
+  #recvTools .tile b{font-size:20px}
+  @media (max-width:799px){#recvTools .tiles{grid-template-columns:repeat(2,1fr)}}
   .tl{border-left:2px solid #B8892B;margin:10px 0 0 6px;padding-left:12px}
   .tl>div{position:relative;margin-bottom:12px}
   .tl>div:before{content:'';position:absolute;left:-18px;top:5px;width:9px;height:9px;border-radius:50%;background:#B8892B}
@@ -235,7 +249,10 @@
         <button id="recvStop" class="alt" hidden>Stop camera</button>
         <div id="recvReader"></div>
         <input id="recvFilter" type="search" placeholder="Or type UPC or name" autocomplete="off">
+        <div id="recvTools"></div>
+        <div id="recvProg"></div>
         <div id="recvLines"></div>
+        <div id="recvBar" class="sbar" hidden></div>
       </div>
     </div>
 
@@ -424,9 +441,14 @@
 
   /* ---------- receiving check ---------- */
   var recvPo = null, recvData = [];
+  var recvChip = 'all', recvSel = false, recvPicked = {}, recvReq = {}, recvRunning = false, recvStopFlag = false, recvFailed = [], recvFailedKind = '';
+  function recvReset() {
+    recvChip = 'all'; recvSel = false; recvPicked = {}; recvReq = {}; recvFailed = []; clear($('recvProg')); clear($('recvTools')); clear($('recvBar')); $('recvBar').hidden = true;
+  }
 
   function loadRecv() {
-    recvPo = null; recvData = [];
+    if (recvRunning) return;
+    recvPo = null; recvData = []; recvReset();
     $('recvOne').hidden = true; $('recvList').hidden = false; clear($('recvList'));
     api({ action: 'recvPos' }).then(function (d) {
       var box = $('recvList'); clear(box);
@@ -442,7 +464,7 @@
   function openPo(po) {
     say('');
     api({ action: 'recvLines', po: po }).then(function (d) {
-      recvPo = d.po; recvData = d.lines;
+      recvPo = d.po; recvData = d.lines; recvReset();
       $('recvList').hidden = true; $('recvOne').hidden = false;
       $('recvTitle').textContent = 'PO ' + d.po;
       $('recvFilter').value = '';
@@ -452,7 +474,17 @@
 
   function lineCard(l) {
     var lead = session.role === 'lead', id = newId(), appId = newId();
-    var card = el('div', { class: 'card' }, pic(l), el('div', {}, l.name), el('div', { class: 'small' }, l.upc), locBlock(l));
+    var card = el('div', { class: 'card' + (recvSel && !l.approved && recvPicked[l.pid] ? ' sel' : '') }, pic(l), el('div', {}, l.name), el('div', { class: 'small' }, l.upc), locBlock(l));
+    if (recvSel && lead && !l.approved) {
+      var tk = el('span', { class: 'tick' }, recvPicked[l.pid] ? '☑' : '☐');
+      card.insertBefore(el('div', { class: 'tickRow', onclick: function () {
+        if (recvRunning) return;
+        if (recvPicked[l.pid]) delete recvPicked[l.pid]; else recvPicked[l.pid] = true;
+        tk.textContent = recvPicked[l.pid] ? '☑' : '☐';
+        card.className = 'card' + (recvPicked[l.pid] ? ' sel' : '');
+        drawRecvTools();
+      } }, tk, 'Tick this line'), card.firstChild);
+    }
     if (l.counted !== null) card.appendChild(el('div', {}, 'Counted: ' + l.counted + ' (' + l.by + ')'));
     if (lead) {
       card.appendChild(el('div', {}, 'PO quantity: ' + l.ordered));
@@ -487,19 +519,136 @@
     drawRecv();
   }
 
-  function drawRecv() {
-    var box = $('recvLines'), words = $('recvFilter').value.toLowerCase().split(/\s+/).filter(Boolean);
-    clear(box);
+  function recvMatch(l, c) {
+    var lead = session.role === 'lead';
+    if (c === 'notcounted') return l.counted === null;
+    if (c === 'counted') return l.counted !== null;
+    if (c === 'approve') return lead && !!l.diff && !l.approved;
+    if (c === 'short') return lead && l.diff !== null && l.diff < 0;
+    if (c === 'extra') return lead && l.diff !== null && l.diff > 0;
+    if (c === 'match') return lead && l.diff === 0;
+    return true;
+  }
+  function recvRows() {
+    var words = $('recvFilter').value.toLowerCase().split(/\s+/).filter(Boolean);
     var rows = recvData.filter(function (l) {
       var hay = (l.name + ' ' + l.upc).toLowerCase();
-      return words.every(function (w) { return hay.indexOf(w) >= 0; });
+      return recvMatch(l, recvChip) && words.every(function (w) { return hay.indexOf(w) >= 0; });
     });
     /* not counted first; for a lead, differences waiting for approval on top */
     var rank = function (l) { return session.role === 'lead' && l.diff && !l.approved ? 0 : l.counted === null ? 1 : 2; };
     rows.sort(function (a, b) { return rank(a) - rank(b); });
+    return rows;
+  }
+  function canCount(l) { return !l.approved && l.counted !== l.ordered; }
+  function canApprove(l) { return !l.approved && !!l.diff && l.counted !== null; }
+
+  function drawRecvTools() {
+    var lead = session.role === 'lead', box = $('recvTools'), bar = $('recvBar');
+    clear(box); clear(bar);
+    var cnt = function (c) { return recvData.filter(function (l) { return recvMatch(l, c); }).length; };
+    var tiles = el('div', { class: 'tiles' });
+    (lead ? [['Lines', recvData.length], ['Not counted', cnt('notcounted')], ['To approve', cnt('approve')], ['Match', cnt('match')]]
+          : [['Lines', recvData.length], ['Counted', cnt('counted')], ['Not counted', cnt('notcounted')]]).forEach(function (t) {
+      tiles.appendChild(el('div', { class: 'tile' }, el('b', {}, t[1]), el('span', {}, t[0])));
+    });
+    box.appendChild(tiles);
+    var chips = el('div', { class: 'chips' });
+    (lead ? [['all', 'All'], ['notcounted', 'Not counted'], ['approve', 'To approve'], ['short', 'Short'], ['extra', 'Extra'], ['match', 'Match']]
+          : [['all', 'All'], ['counted', 'Counted'], ['notcounted', 'Not counted']]).forEach(function (c) {
+      chips.appendChild(el('button', { class: recvChip === c[0] ? 'on' : '', onclick: function () { if (recvRunning) return; recvChip = c[0]; drawRecv(); } }, c[1] + ' ' + cnt(c[0])));
+    });
+    box.appendChild(chips);
+    if (!lead) { bar.hidden = true; return; }
+    box.appendChild(el('button', { class: 'alt', onclick: function () { if (recvRunning) return; recvSel = !recvSel; if (!recvSel) recvPicked = {}; drawRecv(); } }, recvSel ? 'Stop selecting' : 'Select several lines'));
+    if (!recvSel) { bar.hidden = true; return; }
+    box.appendChild(el('div', { class: 'selTools' },
+      el('button', { class: 'alt', onclick: function () {
+        if (recvRunning) return;
+        recvRows().forEach(function (l) { if (!l.approved) recvPicked[l.pid] = true; });
+        drawRecv();
+      } }, 'Select all in this list'),
+      el('button', { class: 'alt', onclick: function () { if (recvRunning) return; recvPicked = {}; drawRecv(); } }, 'Select none')));
+    var ticked = recvData.filter(function (l) { return recvPicked[l.pid]; });
+    var cList = ticked.filter(canCount), aList = ticked.filter(canApprove);
+    bar.hidden = false;
+    bar.appendChild(el('div', { class: 'small' }, ticked.length + ' ticked'));
+    function bulkBtn(label, list, kind, cls) {
+      var b = el('button', cls ? { class: cls } : {}, label + ' (' + list.length + ')');
+      b.disabled = recvRunning;
+      b.onclick = function () {
+        if (recvRunning) return;
+        if (!list.length) { say('Nothing ticked that this applies to.'); return; }
+        if (!b.getAttribute('data-sure')) { b.setAttribute('data-sure', '1'); b.textContent = 'Tap again to confirm (' + list.length + ' lines)'; return; }
+        bulkRun(kind, list);
+      };
+      return b;
+    }
+    bar.appendChild(bulkBtn('Count ticked as PO quantity', cList, 'check', ''));
+    bar.appendChild(bulkBtn('Approve ticked differences', aList, 'approve', 'alt'));
+    if (recvFailed.length) {
+      bar.appendChild(el('button', { class: 'alt', onclick: function () {
+        var again = recvData.filter(function (l) { return recvFailed.indexOf(l.pid) >= 0 && (recvFailedKind === 'check' ? canCount(l) : canApprove(l)); });
+        if (!again.length) { recvFailed = []; drawRecv(); return; }
+        bulkRun(recvFailedKind, again);
+      } }, 'Retry failed (' + recvFailed.length + ')'));
+    }
+  }
+
+  /* Bulk count / approve: one line at a time through the normal actions, same requestId on a retry. */
+  function bulkRun(kind, list) {
+    if (busy || recvRunning || !list.length) return;
+    busy = true; recvRunning = true; recvStopFlag = false; recvFailed = []; recvFailedKind = kind; say('');
+    var total = list.length, i = 0, ok = 0, failures = [], fatal = false, po = recvPo;
+    var txt = el('div', { class: 'small' }), fill = el('i'), stop = el('button', { class: 'alt' }, 'Stop');
+    stop.onclick = function () { recvStopFlag = true; stop.disabled = true; stop.textContent = 'Stopping after this line...'; };
+    var pr = $('recvProg'); clear(pr);
+    pr.appendChild(el('div', { class: 'card' }, txt, el('div', { class: 'prog' }, fill), stop));
+    $('recvBar').querySelectorAll('button').forEach(function (b) { b.disabled = true; });
+    function upd() {
+      var d = ok + failures.length;
+      txt.textContent = (kind === 'check' ? 'Counting ' : 'Approving ') + d + ' of ' + total + ', failed: ' + failures.length;
+      fill.style.width = Math.round(d / total * 100) + '%';
+    }
+    function finish() {
+      busy = false; recvRunning = false; clear(pr);
+      if (!session) return;
+      recvFailed = failures.map(function (f) { return f.l.pid; });
+      var left = total - ok - failures.length;
+      if (failures.length) {
+        var fc = el('div', { class: 'card' }, el('b', {}, 'Failed lines'));
+        failures.forEach(function (f) { fc.appendChild(el('div', { class: 'small' }, f.l.name + ': ' + f.msg)); });
+        pr.appendChild(fc);
+      }
+      say(ok + ' of ' + total + ' done' + (failures.length ? ', ' + failures.length + ' failed' : '') + (left ? ', ' + left + ' not tried (stopped)' : '') + '.', !failures.length && !left);
+      if (recvPo === po) drawRecv();
+    }
+    function step() {
+      if (recvStopFlag || fatal || i >= list.length) { finish(); return; }
+      var l = list[i++], k = kind + l.pid;
+      if (!recvReq[k]) recvReq[k] = newId();
+      var body = kind === 'check'
+        ? { action: 'check', po: po, pid: l.pid, counted: String(l.ordered), requestId: recvReq[k] }
+        : { action: 'approve', po: po, pid: l.pid, counted: l.counted, requestId: recvReq[k] };
+      api(body).then(function (v) {
+        delete recvReq[k]; ok++; delete recvPicked[l.pid];
+        recvData = recvData.map(function (x) { return x.pid === v.pid ? v : x; });
+      }).catch(function (e) {
+        failures.push({ l: l, msg: e.message });
+        if (e.code === 'AUTH' || /^No connection/.test(e.message)) fatal = true;
+      }).then(function () { upd(); step(); });
+    }
+    upd(); step();
+  }
+
+  function drawRecv() {
+    var box = $('recvLines');
+    clear(box);
+    var rows = recvRows(), cap = recvSel ? 100000 : 30;
     $('recvCount').textContent = recvData.filter(function (l) { return l.counted !== null; }).length + ' of ' + recvData.length + ' counted';
-    rows.slice(0, 30).forEach(function (l) { box.appendChild(lineCard(l)); });
-    if (rows.length > 30) box.appendChild(el('div', { class: 'small' }, 'Showing 30 of ' + rows.length + '. Scan or type to find the others.'));
+    drawRecvTools();
+    rows.slice(0, cap).forEach(function (l) { box.appendChild(lineCard(l)); });
+    if (rows.length > cap) box.appendChild(el('div', { class: 'small' }, 'Showing 30 of ' + rows.length + '. Scan, type, or tap Select several lines to see all.'));
     if (!rows.length) box.appendChild(el('div', { class: 'card' }, 'Not on this PO.'));
   }
 
@@ -662,19 +811,28 @@
     stopScan(); say('');
     var box = $('product'), id = newId(), rows = [];
     clear(box); box.hidden = false; $('tab-' + tab).hidden = true;
-    var total = el('h3', {}), go = el('button', {});
+    var total = el('h3', {}), go = el('button', {}), bar = el('div', { class: 'sbar' }), barTxt = el('div', { class: 'small' });
+    function active() { return rows.filter(function (r) { return r.on && Number(r.input.value) > 0; }); }
     function sum() {
-      var units = rows.reduce(function (n, r) { return n + (Number(r.input.value) || 0); }, 0);
-      total.textContent = rows.length + ' products, ' + units + ' units';
+      var act = active(), units = act.reduce(function (n, r) { return n + Number(r.input.value); }, 0);
+      total.textContent = act.length + ' of ' + rows.length + ' products ticked, ' + units + ' units';
+      barTxt.textContent = act.length + ' products, ' + units + ' units';
       go.textContent = 'Send ' + units + ' units to main floor';
       go.removeAttribute('data-sure');
     }
     box.appendChild(el('h3', {}, title));
-    box.appendChild(el('div', { class: 'small' }, 'Change a quantity, or remove a line. 0 is skipped.'));
+    box.appendChild(el('div', { class: 'small' }, 'Untick a line to leave it out, change a quantity, or remove a line. 0 is skipped.'));
+    function setAll(v) { rows.forEach(function (r) { r.set(v); }); sum(); }
+    box.appendChild(el('div', { class: 'selTools' },
+      el('button', { class: 'alt', onclick: function () { setAll(true); } }, 'Select all'),
+      el('button', { class: 'alt', onclick: function () { setAll(false); } }, 'Select none')));
     items.forEach(function (p) {
       var input = el('input', { type: 'number', inputmode: 'numeric', min: '0', max: String(p.qty), value: String(p.send) });
-      var row = { pid: p.pid, input: input };
-      var card = el('div', { class: 'card' }, pic(p), el('div', {}, p.name), el('div', { class: 'small' }, p.upc + ', in the back: ' + p.qty + (p.loc ? ', ' + locText(p.loc) : '')));
+      var row = { pid: p.pid, input: input, on: true };
+      var card = el('div', { class: 'card sel' }, pic(p), el('div', {}, p.name), el('div', { class: 'small' }, p.upc + ', in the back: ' + p.qty + (p.loc ? ', ' + locText(p.loc) : '')));
+      var tk = el('span', { class: 'tick' }, '☑');
+      row.set = function (v) { row.on = v; tk.textContent = v ? '☑' : '☐'; card.className = 'card' + (v ? ' sel' : ''); };
+      card.insertBefore(el('div', { class: 'tickRow', onclick: function () { row.set(!row.on); sum(); } }, tk, 'Send this line'), card.firstChild);
       var drop = el('button', { class: 'alt' }, 'Remove');
       drop.onclick = function () { rows.splice(rows.indexOf(row), 1); box.removeChild(card); sum(); };
       input.oninput = sum;
@@ -682,15 +840,18 @@
       rows.push(row); box.appendChild(card);
     });
     go.onclick = function () {
-      var list = rows.filter(function (r) { return Number(r.input.value) > 0; }).map(function (r) { return { pid: r.pid, qty: r.input.value }; });
+      var list = active().map(function (r) { return { pid: r.pid, qty: r.input.value }; });
       if (!list.length) { say('Nothing to send.'); return; }
+      if (list.length > 300) { say('You ticked ' + list.length + ' products. At most 300 can be sent at once. Untick some and send the rest after.'); return; }
       if (!go.getAttribute('data-sure')) { go.setAttribute('data-sure', '1'); go.textContent = 'Tap again to confirm'; return; }
       run(go, function () {
         return api({ action: 'releaseMany', items: list, po: po || '', requestId: id }).then(function (d) { afterBatch(d); });
       });
     };
-    box.appendChild(total); box.appendChild(go);
-    box.appendChild(el('button', { class: 'alt', onclick: function () { say(''); closeProduct(); } }, 'Back'));
+    box.appendChild(total);
+    bar.appendChild(barTxt); bar.appendChild(go);
+    bar.appendChild(el('button', { class: 'alt', onclick: function () { say(''); closeProduct(); } }, 'Back'));
+    box.appendChild(bar);
     sum(); window.scrollTo(0, 0);
   }
 
