@@ -151,6 +151,9 @@
   .tl>div:before{content:'';position:absolute;left:-18px;top:5px;width:9px;height:9px;border-radius:50%;background:#B8892B}
   @media (max-width:799px){.tiles{grid-template-columns:repeat(2,1fr)}.actions{grid-template-columns:repeat(2,1fr)}}
   @media (min-width:800px){nav button{flex:1 1 0}#product>.card{max-width:640px;margin-left:auto;margin-right:auto}}
+  /* background refresh marker and saving tags */
+  #upd{position:fixed;right:8px;bottom:8px;z-index:20;background:#14110C;color:#E7C874;font-size:11px;letter-spacing:.08em;padding:4px 10px;border-radius:12px;opacity:.9;pointer-events:none}
+  .saving{font-size:12px;font-weight:700;color:#B8892B;margin:4px 0}
 </style>
 </head>
 <body>
@@ -275,6 +278,7 @@
 </main>
 </div></div>
 
+<div id="upd" hidden>updating...</div>
 <div id="report"></div>
 <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
 <script>
@@ -343,9 +347,96 @@
 
   /* One write at a time; buttons are locked while it runs. */
   function run(button, promiseFn) {
-    if (busy) return;
-    busy = true; button.disabled = true; say('');
-    promiseFn().catch(function (e) { say(e.message); }).then(function () { busy = false; button.disabled = false; });
+    if (busy) { say('Still saving the last change. Wait a moment and tap again.'); return; }
+    busy = true; mut++; button.disabled = true; say('');
+    promiseFn().catch(function (e) { say(e.message); }).then(function () { busy = false; mut++; qcache = {}; button.disabled = false; });
+  }
+
+  /* ---------- speed layer: local cache, background refresh, per-query cache ---------- */
+  var mut = 0;          /* counts writes; a refresh that started before a write is thrown away */
+  var qcache = {};      /* search results per query, this session only */
+  var qTok = {};        /* newest search per box wins */
+  var updating = 0, lastRef = 0, warmed = false;
+  function mark(n) { updating = Math.max(0, updating + n); $('upd').hidden = updating <= 0; }
+  function ckey(k) { return 'bs_c_' + (session ? session.name : '') + ':' + k; }
+  function cget(k, raw) { try { var s = localStorage.getItem(raw || ckey(k)); return s ? JSON.parse(s) : null; } catch (e) { return null; } }
+  function cset(k, v, raw) { try { localStorage.setItem(raw || ckey(k), JSON.stringify(v)); } catch (e) { /* phone storage full */ } }
+  function cdel(k) { try { localStorage.removeItem(ckey(k)); } catch (e) { /* ignore */ } }
+  function cclear() {
+    try { Object.keys(localStorage).filter(function (k) { return k.indexOf('bs_c_') === 0; }).forEach(function (k) { localStorage.removeItem(k); }); } catch (e) { /* ignore */ }
+    qcache = {};
+  }
+  function noop() {}
+  /* Draw the cached copy at once, fetch in the background, draw again only if the data changed.
+     o.bg: periodic/prefetch (quiet on errors, does not draw the old cache); o.raw: existing localStorage key. */
+  function swr(key, body, draw, o) {
+    o = o || {};
+    var cached = cget(key, o.raw), startMut = mut, drawn = false;
+    if (cached !== null && !o.bg) { draw(cached, true); drawn = true; }
+    mark(1);
+    return api(body).then(function (d) {
+      mark(-1);
+      if (!session) return d;
+      if (drawn || o.bg) { if (busy || mut !== startMut) return d; }
+      var same = cached !== null && JSON.stringify(cached) === JSON.stringify(d);
+      cset(key, d, o.raw);
+      if (!same || (!drawn && !o.bg)) draw(d, false);
+      return d;
+    }).catch(function (e) {
+      mark(-1);
+      if (e.code === 'AUTH') say(e.message);
+      else if (!o.bg) say(drawn && /^No connection/.test(e.message) ? 'No connection. Showing the last saved data.' : e.message);
+      return null;
+    });
+  }
+  /* Search with a per-query cache: show what we already know, then confirm with the server. */
+  function qcall(group, key, body, handle, onErr) {
+    var t = qTok[group] = (qTok[group] || 0) + 1, cached = qcache[key] || null, startMut = mut;
+    if (cached) handle(cached);
+    mark(1);
+    api(body).then(function (d) {
+      mark(-1);
+      if (qTok[group] !== t || mut !== startMut || !session) return;
+      var same = cached && JSON.stringify(cached) === JSON.stringify(d);
+      qcache[key] = d;
+      if (!same) handle(d);
+    }).catch(function (e) { mark(-1); if (qTok[group] === t && !cached) (onErr || say)(e.message); });
+  }
+  function hasTyping(node) {
+    return Array.prototype.some.call(node.querySelectorAll('input'), function (i) { return i.type !== 'checkbox' && i.value !== ''; });
+  }
+  function copyWith(o, k, v) { var c = {}; Object.keys(o).forEach(function (x) { c[x] = o[x]; }); c[k] = v; return c; }
+  /* Local stock follows the screen at once; the server answer corrects it. */
+  function applyQty(p, q) {
+    p.qty = q;
+    var hit = false;
+    allProducts.forEach(function (x) { if (x.pid === p.pid) { x.qty = q; hit = true; } });
+    if (hit) { try { localStorage.setItem('bs_stock', JSON.stringify(allProducts)); } catch (e) { /* storage full */ } }
+  }
+  function applyLoc(pid, loc) {
+    var hit = false;
+    allProducts.forEach(function (x) { if (x.pid === pid) { x.loc = loc; hit = true; } });
+    if (hit) { try { localStorage.setItem('bs_stock', JSON.stringify(allProducts)); } catch (e) { /* storage full */ } }
+  }
+  /* One optimistic write: lock, change the screen now, send, then confirm or roll back.
+     o: p, before, newQty, body (carries the requestId), show(d, pending) returns settle(realD), back(e) rebuilds the old screen. */
+  function optWrite(o) {
+    if (busy) { say('Still saving the last change. Wait a moment and tap again.'); return; }
+    busy = true; mut++; say('');
+    applyQty(o.p, o.newQty);
+    var settle = o.show(o.fake, true);
+    api(o.body).then(function (d) {
+      busy = false; mut++; qcache = {}; cdel('recent');
+      applyQty(o.p, d.product.qty);
+      settle(d);
+    }, function (e) {
+      busy = false; mut++;
+      applyQty(o.p, o.before);
+      if (!session) return;
+      if (settle && settle.alive && !settle.alive()) { say(e.message + ' The last change was NOT saved; the number was put back.'); return; }
+      o.back(e);
+      say(e.message + ' The screen was put back as it was.');
+    });
   }
 
   function show() {
@@ -365,7 +456,7 @@
     stopScan();
     session = null; localStorage.removeItem('bs_session'); localStorage.removeItem('bs_stock'); localStorage.removeItem('bs_home'); clear($('tiles')); clear($('homeTiles')); clear($('feed'));
     clear($('results')); clear($('stockList')); clear($('historyList')); clear($('poList')); closeProduct();
-    allProducts = []; resetPo();
+    allProducts = []; resetPo(); cclear(); warmed = false; busy = false; recvRunning = false; recvPo = null; recvData = [];
     show();
   }
 
@@ -381,8 +472,8 @@
   }
 
   /* ---------- found on the floor ---------- */
-  function loadFound() {
-    api({ action: 'foundList' }).then(drawFound).catch(function (e) { say(e.message); });
+  function loadFound(bg) {
+    swr('found', { action: 'foundList' }, function (d) { if (tab === 'found') drawFound(d); }, { bg: bg });
   }
   function drawFound(d) {
     var box = $('foundList'); clear(box);
@@ -395,7 +486,7 @@
           var id = newId(), b = el('button', c[0] ? {} : { class: 'alt' }, c[1]);
           b.onclick = function () {
             run(b, function () {
-              return api({ action: 'decideFound', foundId: r.id, ok: c[0], requestId: id }).then(function (v) { drawFound(v); say(c[0] ? 'Approved. Added to back stock.' : 'Removed.', true); });
+              return api({ action: 'decideFound', foundId: r.id, ok: c[0], requestId: id }).then(function (v) { cset('found', v); drawFound(v); say(c[0] ? 'Approved. Added to back stock.' : 'Removed.', true); });
             });
           };
           card.appendChild(b);
@@ -406,7 +497,7 @@
   }
   function findFound(body) {
     stopScan(); say(''); body.action = 'catalogSearch';
-    api(body).then(function (d) {
+    var handle = function (d) {
       var box = $('foundResults'); clear(box);
       if (!d.matches.length) {
         say(d.listSize === 0 ? 'The SalesGent product list is not loaded yet.' : 'Not in the SalesGent list. It must be created in SalesGent first.');
@@ -417,7 +508,9 @@
         box.appendChild(el('div', { class: 'item', onclick: function () { say(''); foundCard(p); } },
           pic(p), el('div', { class: 'txt' }, p.name, el('div', { class: 'small' }, p.upc)), el('div', { class: 'q' }, p.qty)));
       });
-    }).catch(function (e) { say(e.message); });
+    };
+    if (body.q) qcall('found', 'cs|' + body.q.toLowerCase(), body, handle);
+    else api(body).then(handle).catch(function (e) { say(e.message); });
   }
   function foundCard(p) {
     var box = $('foundResults'), id = newId(); clear(box);
@@ -429,7 +522,7 @@
       var parts = nums.map(function (n) { return n.value; }), shelf = parts.join('') ? parts.join('-') : '';
       run(add, function () {
         return api({ action: 'addFound', pid: p.pid, qty: qty.value, location: shelf, requestId: id }).then(function (d) {
-          clear(box); $('foundQ').value = ''; loadFound();
+          clear(box); $('foundQ').value = ''; cdel('found'); loadFound();
           say(d.pending ? 'Sent. It counts after a lead approves.' : 'Added ' + qty.value + ' to back stock.', true);
         });
       });
@@ -446,36 +539,62 @@
     recvChip = 'all'; recvSel = false; recvPicked = {}; recvReq = {}; recvFailed = []; clear($('recvProg')); clear($('recvTools')); clear($('recvBar')); $('recvBar').hidden = true;
   }
 
-  function loadRecv() {
+  function loadRecv(bg) {
     if (recvRunning) return;
-    recvPo = null; recvData = []; recvReset();
-    $('recvOne').hidden = true; $('recvList').hidden = false; clear($('recvList'));
-    api({ action: 'recvPos' }).then(function (d) {
-      var box = $('recvList'); clear(box);
-      if (!d.pos.length) box.appendChild(el('div', { class: 'card' }, 'No POs loaded yet.'));
-      d.pos.forEach(function (p) {
-        box.appendChild(el('div', { class: 'item', onclick: function () { openPo(p.po); } },
-          el('div', { class: 'txt' }, el('b', {}, 'PO ' + p.po), el('div', { class: 'small' }, p.at)),
-          el('div', { class: 'small' }, p.counted + ' of ' + p.lines + ' counted' + (p.toApprove ? ', ' + p.toApprove + ' to approve' : ''))));
-      });
-    }).catch(function (e) { say(e.message); });
+    if (bg && !$('recvOne').hidden) return;
+    if (!bg) {
+      recvPo = null; recvData = []; recvReset();
+      $('recvOne').hidden = true; $('recvList').hidden = false;
+      if (cget('recvPos') === null) { clear($('recvList')); $('recvList').appendChild(el('div', { class: 'small' }, 'Loading...')); }
+    }
+    swr('recvPos', { action: 'recvPos' }, function (d) { if (tab === 'recv' && !$('recvList').hidden) drawRecvList(d); }, { bg: bg })
+      .then(function (d) { if (!bg && d && d.pos) prefetchLines(d.pos); });
+  }
+  function drawRecvList(d) {
+    var box = $('recvList'); clear(box);
+    if (!d.pos.length) box.appendChild(el('div', { class: 'card' }, 'No POs loaded yet.'));
+    d.pos.forEach(function (p) {
+      box.appendChild(el('div', { class: 'item', onclick: function () { openPo(p.po); } },
+        el('div', { class: 'txt' }, el('b', {}, 'PO ' + p.po), el('div', { class: 'small' }, p.at)),
+        el('div', { class: 'small' }, p.counted + ' of ' + p.lines + ' counted' + (p.toApprove ? ', ' + p.toApprove + ' to approve' : ''))));
+    });
+  }
+  /* Warm the lines of the first PO that still has uncounted lines, so opening it is instant. One call only. */
+  function prefetchLines(pos) {
+    var p = pos.filter(function (x) { return x.counted < x.lines; })[0] || pos[0];
+    if (!p || busy || recvRunning) return;
+    swr('recvLines:' + p.po, { action: 'recvLines', po: p.po }, noop, { bg: true });
   }
 
-  function openPo(po) {
-    say('');
-    api({ action: 'recvLines', po: po }).then(function (d) {
-      recvPo = d.po; recvData = d.lines; recvReset();
-      $('recvList').hidden = true; $('recvOne').hidden = false;
-      $('recvTitle').textContent = 'PO ' + d.po;
-      $('recvFilter').value = '';
-      drawRecv();
-    }).catch(function (e) { say(e.message); });
+  function openPo(po, bg) {
+    if (!bg) say('');
+    var opened = !!bg;
+    swr('recvLines:' + po, { action: 'recvLines', po: po }, function (d) {
+      if (!opened) {
+        if (tab !== 'recv') return;
+        opened = true;
+        recvPo = d.po; recvData = d.lines; recvReset();
+        $('recvList').hidden = true; $('recvOne').hidden = false;
+        $('recvTitle').textContent = 'PO ' + d.po;
+        $('recvFilter').value = '';
+        drawRecv();
+        return;
+      }
+      /* background update: only if still on this PO, nothing running, and nobody is typing a count */
+      if (recvPo !== d.po || recvRunning || busy || $('recvOne').hidden || hasTyping($('recvLines'))) return;
+      recvData = d.lines; drawRecv();
+    }, { bg: bg });
+  }
+  function saveRecvCache() {
+    if (!recvPo || recvData.some(function (l) { return l.saving; })) return;
+    cset('recvLines:' + recvPo, { po: recvPo, lines: recvData });
+    cdel('recvPos');
   }
 
   function lineCard(l) {
-    var lead = session.role === 'lead', id = newId(), appId = newId();
-    var card = el('div', { class: 'card' + (recvSel && !l.approved && recvPicked[l.pid] ? ' sel' : '') }, pic(l), el('div', {}, l.name), el('div', { class: 'small' }, l.upc), locBlock(l));
-    if (recvSel && lead && !l.approved) {
+    var lead = session.role === 'lead';
+    var card = el('div', { class: 'card' + (recvSel && !l.approved && !l.saving && recvPicked[l.pid] ? ' sel' : ''), 'data-pid': String(l.pid) }, pic(l), el('div', {}, l.name), el('div', { class: 'small' }, l.upc), locBlock(l));
+    if (recvSel && lead && !l.approved && !l.saving) {
       var tk = el('span', { class: 'tick' }, recvPicked[l.pid] ? '☑' : '☐');
       card.insertBefore(el('div', { class: 'tickRow', onclick: function () {
         if (recvRunning) return;
@@ -491,23 +610,18 @@
       if (l.diff) card.appendChild(el('div', { class: 'msg err' }, (l.diff < 0 ? 'Short ' + (-l.diff) : 'Extra ' + l.diff) + (l.approved ? ' - approved' : '')));
       else if (l.diff === 0) card.appendChild(el('div', { class: 'msg ok' }, 'Matches the PO'));
     }
+    if (l.saving) { card.appendChild(el('div', { class: 'saving' }, 'Saving...')); return card; }
     if (l.approved) return card;
     var n = el('input', { type: 'number', inputmode: 'numeric', min: '0', step: '1', placeholder: 'How many arrived?' });
     var save = el('button', {}, l.counted === null ? 'Save count' : 'Change count');
     save.onclick = function () {
       if (!/^\d+$/.test(n.value)) { say('Type how many arrived (0 or more).'); return; }
-      run(save, function () {
-        return api({ action: 'check', po: recvPo, pid: l.pid, counted: n.value, requestId: id }).then(function (v) { updateLine(v); say('Saved.', true); });
-      });
+      optLine(l, 'check', n.value);
     };
     card.appendChild(n); card.appendChild(save);
     if (lead && l.diff) {
       var ok = el('button', { class: 'alt' }, 'Approve ' + (l.diff < 0 ? 'shortage' : 'extra'));
-      ok.onclick = function () {
-        run(ok, function () {
-          return api({ action: 'approve', po: recvPo, pid: l.pid, counted: l.counted, requestId: appId }).then(function (v) { updateLine(v); say('Approved. Back stock updated.', true); });
-        });
-      };
+      ok.onclick = function () { optLine(l, 'approve', l.counted); };
       card.appendChild(ok);
     }
     return card;
@@ -517,6 +631,50 @@
     recvData = recvData.map(function (l) { return l.pid === v.pid ? v : l; });
     $('recvFilter').value = '';
     drawRecv();
+  }
+
+  /* Put one line back on screen. If someone is typing a count in another card, only that card is swapped. */
+  function swapLine(line) {
+    recvData = recvData.map(function (x) { return x.pid === line.pid ? line : x; });
+    var box = $('recvLines'), node = null;
+    Array.prototype.forEach.call(box.children, function (c) { if (c.getAttribute && c.getAttribute('data-pid') === String(line.pid)) node = c; });
+    if (node && hasTyping(box)) {
+      box.replaceChild(lineCard(line), node);
+      drawRecvTools();
+      $('recvCount').textContent = recvData.filter(function (x) { return x.counted !== null; }).length + ' of ' + recvData.length + ' counted';
+    } else drawRecv();
+  }
+
+  /* Count or approve one line: the screen changes now, the line says Saving..., and it rolls back if the call fails.
+     The requestId is kept per line and value, so a retry after a lost connection can never save twice. */
+  function optLine(l, kind, val) {
+    if (busy) { say('Still saving the last change. Wait a moment and tap again.'); return; }
+    var po = recvPo, k = 'one' + kind + l.pid + ':' + val;
+    if (!recvReq[k]) recvReq[k] = newId();
+    var body = kind === 'check'
+      ? { action: 'check', po: po, pid: l.pid, counted: String(val), requestId: recvReq[k] }
+      : { action: 'approve', po: po, pid: l.pid, counted: l.counted, requestId: recvReq[k] };
+    var fake = copyWith(l, 'saving', true);
+    if (kind === 'check') {
+      fake.counted = Number(val); fake.by = session.name;
+      if (typeof l.ordered === 'number') fake.diff = fake.counted - l.ordered;
+    } else fake.approved = true;
+    busy = true; mut++; say('');
+    recvData = recvData.map(function (x) { return x.pid === l.pid ? fake : x; });
+    $('recvFilter').value = '';
+    drawRecv();
+    api(body).then(function (v) {
+      busy = false; mut++; delete recvReq[k]; qcache = {}; cdel('recent');
+      if (!session || recvPo !== po) return;
+      swapLine(v); saveRecvCache();
+      say(kind === 'check' ? 'Saved.' : 'Approved. Back stock updated.', true);
+    }, function (e) {
+      busy = false; mut++;
+      if (!/^No connection/.test(e.message)) delete recvReq[k];
+      if (!session || recvPo !== po) return;
+      swapLine(l);
+      say(e.message + ' The line was put back as it was.');
+    });
   }
 
   function recvMatch(l, c) {
@@ -598,7 +756,7 @@
   /* Bulk count / approve: one line at a time through the normal actions, same requestId on a retry. */
   function bulkRun(kind, list) {
     if (busy || recvRunning || !list.length) return;
-    busy = true; recvRunning = true; recvStopFlag = false; recvFailed = []; recvFailedKind = kind; say('');
+    busy = true; mut++; recvRunning = true; recvStopFlag = false; recvFailed = []; recvFailedKind = kind; say('');
     var total = list.length, i = 0, ok = 0, failures = [], fatal = false, po = recvPo;
     var txt = el('div', { class: 'small' }), fill = el('i'), stop = el('button', { class: 'alt' }, 'Stop');
     stop.onclick = function () { recvStopFlag = true; stop.disabled = true; stop.textContent = 'Stopping after this line...'; };
@@ -621,7 +779,8 @@
         pr.appendChild(fc);
       }
       say(ok + ' of ' + total + ' done' + (failures.length ? ', ' + failures.length + ' failed' : '') + (left ? ', ' + left + ' not tried (stopped)' : '') + '.', !failures.length && !left);
-      if (recvPo === po) drawRecv();
+      mut++; qcache = {}; cdel('recent');
+      if (recvPo === po) { drawRecv(); saveRecvCache(); }
     }
     function step() {
       if (recvStopFlag || fatal || i >= list.length) { finish(); return; }
@@ -666,13 +825,38 @@
     var scan = el('button', {}, 'Scan shelf label');
     var nums = ['Aisle', 'Section', 'Shelf'].map(function (t) { return el('input', { type: 'number', inputmode: 'numeric', min: '1', max: '99', placeholder: t }); });
     var typed = el('button', { class: 'alt' }, 'Save typed shelf');
+    var lastKey = '', lastId = '';
     function save(button, code) {
-      var mode = add.checked ? 'add' : 'set';
-      run(button, function () {
-        return api({ action: 'setLoc', pid: p.pid, location: code, mode: mode, requestId: newId() }).then(function (d) {
-          p.loc = d.loc; label.textContent = locText(d.loc); body.hidden = true; open.textContent = 'Change shelf';
-          say('Shelf saved: ' + locText(d.loc), true);
+      var mode = add.checked ? 'add' : 'set', key = mode + '|' + code;
+      /* same shelf tapped again after a lost connection keeps the same requestId, so it cannot save twice */
+      if (key !== lastKey) { lastKey = key; lastId = newId(); }
+      var reqId = lastId;
+      /* a clean typed/scanned aisle-section-shelf shows at once; anything else waits for the server */
+      if (!/^\d{1,2}-\d{1,2}-\d{1,2}$/.test(code)) {
+        run(button, function () {
+          return api({ action: 'setLoc', pid: p.pid, location: code, mode: mode, requestId: reqId }).then(function (d) {
+            lastKey = '';
+            p.loc = d.loc; applyLoc(p.pid, d.loc); cdel('recent'); label.textContent = locText(d.loc); body.hidden = true; open.textContent = 'Change shelf';
+            say('Shelf saved: ' + locText(d.loc), true);
+          });
         });
+        return;
+      }
+      if (busy) { say('Still saving the last change. Wait a moment and tap again.'); return; }
+      var oldLoc = p.loc, oldOpen = open.textContent, parts = code.split('-').map(Number);
+      var norm = parts.join('-');
+      var guess = mode === 'add' && oldLoc ? (oldLoc.split(', ').indexOf(norm) >= 0 ? oldLoc : oldLoc + ', ' + norm) : norm;
+      busy = true; mut++; say('');
+      p.loc = guess; applyLoc(p.pid, guess);
+      label.textContent = locText(guess) + ' (saving...)'; body.hidden = true; open.textContent = 'Change shelf';
+      api({ action: 'setLoc', pid: p.pid, location: code, mode: mode, requestId: reqId }).then(function (d) {
+        busy = false; mut++; lastKey = ''; qcache = {}; cdel('recent');
+        p.loc = d.loc; applyLoc(p.pid, d.loc); label.textContent = locText(d.loc);
+        say('Shelf saved: ' + locText(d.loc), true);
+      }, function (e) {
+        busy = false; mut++;
+        p.loc = oldLoc; applyLoc(p.pid, oldLoc); label.textContent = locText(oldLoc); open.textContent = oldOpen; body.hidden = false;
+        say(e.message + ' The shelf was put back as it was.');
       });
     }
     open.onclick = function () { body.hidden = !body.hidden; if (body.hidden) stopScan(); };
@@ -690,14 +874,8 @@
 
   function delta(n) { return el('div', { class: 'delta ' + (n < 0 ? 'down' : 'up') }, (n > 0 ? '+' : '') + n); }
 
-  function loadHome() {
-    var saved = null;
-    try { saved = JSON.parse(localStorage.getItem('bs_home') || 'null'); } catch (e) { saved = null; }
-    if (saved) drawHome(saved);
-    api({ action: 'home' }).then(function (d) {
-      try { localStorage.setItem('bs_home', JSON.stringify(d)); } catch (e) { /* storage full */ }
-      drawHome(d);
-    }).catch(function (e) { say(e.message); });
+  function loadHome(bg) {
+    swr('home', { action: 'home' }, function (d) { if (tab === 'home') drawHome(d); }, { bg: bg, raw: 'bs_home' });
   }
 
   function drawHome(d) {
@@ -810,7 +988,7 @@
   function review(title, items, po) {
     stopScan(); say('');
     var box = $('product'), id = newId(), rows = [];
-    clear(box); box.hidden = false; $('tab-' + tab).hidden = true;
+    clear(box); box.hidden = false; box.removeAttribute('data-tok'); $('tab-' + tab).hidden = true;
     var total = el('h3', {}), go = el('button', {}), bar = el('div', { class: 'sbar' }), barTxt = el('div', { class: 'small' });
     function active() { return rows.filter(function (r) { return r.on && Number(r.input.value) > 0; }); }
     function sum() {
@@ -845,7 +1023,7 @@
       if (list.length > 300) { say('You ticked ' + list.length + ' products. At most 300 can be sent at once. Untick some and send the rest after.'); return; }
       if (!go.getAttribute('data-sure')) { go.setAttribute('data-sure', '1'); go.textContent = 'Tap again to confirm'; return; }
       run(go, function () {
-        return api({ action: 'releaseMany', items: list, po: po || '', requestId: id }).then(function (d) { afterBatch(d); });
+        return api({ action: 'releaseMany', items: list, po: po || '', requestId: id }).then(function (d) { afterBatch(d, list); });
       });
     };
     box.appendChild(total);
@@ -855,14 +1033,21 @@
     sum(); window.scrollTo(0, 0);
   }
 
-  function afterBatch(d) {
+  function afterBatch(d, list) {
     var box = $('product'), undoId = newId();
-    clear(box); endSelect(); allProducts = []; localStorage.removeItem('bs_stock');
+    clear(box); box.removeAttribute('data-tok'); endSelect();
+    /* keep the local stock list and take the sent units off it now; a quiet refresh then corrects any difference */
+    (list || []).forEach(function (it) {
+      allProducts.forEach(function (x) { if (String(x.pid) === String(it.pid)) x.qty = Math.max(0, x.qty - Number(it.qty)); });
+    });
+    try { localStorage.setItem('bs_stock', JSON.stringify(allProducts)); } catch (e) { /* storage full */ }
+    cdel('recent'); qcache = {}; mut++;
+    setTimeout(function () { loadStock(true); }, 0);
     say('Sent ' + d.units + ' units (' + d.lines + ' products) to the main floor.', true);
     var undo = el('button', { class: 'alt' }, 'Undo all of it');
     undo.onclick = function () {
       run(undo, function () {
-        return api({ action: 'undoBatch', batch: d.batch, requestId: undoId }).then(function () { say('Undone. Everything is back in backstock.', true); undo.hidden = true; });
+        return api({ action: 'undoBatch', batch: d.batch, requestId: undoId }).then(function () { say('Undone. Everything is back in backstock.', true); undo.hidden = true; cdel('recent'); qcache = {}; setTimeout(function () { loadStock(true); }, 0); });
       });
     };
     box.appendChild(el('div', { class: 'card' }, undo, el('button', { onclick: function () { say(''); closeProduct(); if (tab === 'stock') loadStock(); } }, 'Done')));
@@ -871,19 +1056,22 @@
   function showPoSend() {
     var box = $('poSendList');
     if (box.firstChild) { clear(box); return; }
-    api({ action: 'recvPos' }).then(function (d) {
+    var open = true;
+    box.appendChild(el('div', { class: 'small' }, 'Loading...'));
+    swr('recvPos', { action: 'recvPos' }, function (d) {
+      if (!open || !box.firstChild || tab !== 'scan' || !$('product').hidden) return;
       clear(box);
       if (!d.pos.length) box.appendChild(el('div', { class: 'card' }, 'No POs loaded yet.'));
       d.pos.forEach(function (p) {
         box.appendChild(el('div', { class: 'item', onclick: function () {
-          say('');
+          open = false; say('');
           api({ action: 'poSend', po: p.po }).then(function (v) {
             if (!v.items.length) { say('Nothing from PO ' + v.po + ' is left in the back.'); return; }
             clear(box); review('Send PO ' + v.po, v.items, v.po);
           }).catch(function (e) { say(e.message); });
         } }, el('div', { class: 'txt' }, el('b', {}, 'PO ' + p.po), el('div', { class: 'small' }, p.at)), el('div', { class: 'small' }, p.lines + ' lines')));
       });
-    }).catch(function (e) { say(e.message); });
+    });
   }
 
   function listProducts(box, products, how) {
@@ -906,14 +1094,16 @@
 
   function closeProduct() {
     var box = $('product');
-    clear(box); box.hidden = true;
+    clear(box); box.hidden = true; box.removeAttribute('data-tok');
     $('tab-' + tab).hidden = false;
   }
 
-  function openProduct(p, how) {
+  function openProduct(p, how, ids) {
     stopScan();
-    var box = $('product'), releaseId = newId(), countId = newId();
-    clear(box); box.hidden = false;
+    var box = $('product'), releaseId = ids ? ids.r : newId(), countId = ids ? ids.c : newId();
+    /* after a lost connection the same requestIds are kept, so tapping again can never save twice */
+    var keepIds = function (e) { return /^No connection/.test(e.message) ? { r: releaseId, c: countId } : null; };
+    clear(box); box.hidden = false; box.removeAttribute('data-tok');
     $('tab-' + tab).hidden = true;
 
     var card = el('div', { class: 'card' },
@@ -925,8 +1115,20 @@
       var all = el('button', {}, 'Release All (' + p.qty + ')');
       var some = el('button', { class: 'alt' }, 'Release this number');
       var send = function (button, qty) {
-        run(button, function () {
-          return api({ action: 'release', pid: p.pid, qty: qty, how: how, requestId: releaseId }).then(function (d) { afterSave(d); });
+        var n = qty === 'ALL' ? p.qty : Number(qty);
+        if (!(n >= 1 && n <= p.qty)) {
+          /* more than we think is in the back: let the server decide, no guessing */
+          run(button, function () {
+            return api({ action: 'release', pid: p.pid, qty: qty, how: how, requestId: releaseId }).then(function (d) { applyQty(p, d.product.qty); afterSave(d); });
+          });
+          return;
+        }
+        optWrite({
+          p: p, before: p.qty, newQty: p.qty - n,
+          fake: { action: 'RELEASE', change: -n, product: copyWith(p, 'qty', p.qty - n), entryId: null },
+          body: { action: 'release', pid: p.pid, qty: qty, how: how, requestId: releaseId },
+          show: afterSave,
+          back: function (e) { openProduct(p, how, keepIds(e)); }
         });
       };
       all.onclick = function () { send(all, 'ALL'); };
@@ -943,8 +1145,13 @@
       var save = el('button', { class: 'alt' }, 'Set counted quantity');
       save.onclick = function () {
         if (!/^\d+$/.test(counted.value)) { say('Type the counted quantity (0 or more).'); return; }
-        run(save, function () {
-          return api({ action: 'count', pid: p.pid, counted: counted.value, note: note.value, requestId: countId }).then(function (d) { afterSave(d); });
+        var nq = Number(counted.value), noteText = note.value;
+        optWrite({
+          p: p, before: p.qty, newQty: nq,
+          fake: { action: 'COUNT', change: nq - p.qty, product: copyWith(p, 'qty', nq) },
+          body: { action: 'count', pid: p.pid, counted: counted.value, note: noteText, requestId: countId },
+          show: afterSave,
+          back: function (e) { openProduct(p, how, keepIds(e)); }
         });
       };
       card.appendChild(el('label', {}, 'Lead: correct the count'));
@@ -957,38 +1164,64 @@
   }
 
   /* After a save the product buttons disappear, so a second tap cannot release again. */
-  function afterSave(d) {
-    var box = $('product'), undoId = newId();
-    clear(box); box.hidden = false;
+  var saveTok = 0;
+  /* pend = true: shown at once from the local guess, Saving... until the server answers.
+     Returns settle(realD) (rebuilds from the real answer) with settle.alive() telling if this screen is still open. */
+  function afterSave(d, pend, undoIdIn) {
+    var box = $('product'), undoId = undoIdIn || newId(), mine = ++saveTok;
+    clear(box); box.hidden = false; box.setAttribute('data-tok', String(mine));
+    $('tab-' + tab).hidden = true;
     clear($('results')); /* the old search list shows the old quantity */
-    var text =d.action === 'RELEASE' ? 'Released ' + (-d.change) : d.action === 'UNDO' ? 'Undone. ' + d.change + ' back in stock' : 'Count saved';
+    var text = d.action === 'RELEASE' ? 'Released ' + (-d.change) : d.action === 'UNDO' ? 'Undone. ' + d.change + ' back in stock' : 'Count saved';
     if (d.duplicate) text = 'Already saved before: ' + text;
     say(text + '. Now in the back: ' + d.product.qty, true);
     var card = el('div', { class: 'card' }, pic(d.product), el('div', {}, d.product.name));
+    if (pend) card.appendChild(el('div', { class: 'saving' }, 'Saving...'));
     if (d.action === 'RELEASE') {
       var undo = el('button', { class: 'alt' }, 'Undo this release');
+      if (pend) undo.disabled = true;
       undo.onclick = function () {
-        run(undo, function () { return api({ action: 'undo', entryId: d.entryId, requestId: undoId }).then(afterSave); });
+        var n = -d.change, prod = d.product, before = prod.qty;
+        optWrite({
+          p: prod, before: before, newQty: before + n,
+          fake: { action: 'UNDO', change: n, product: copyWith(prod, 'qty', before + n) },
+          body: { action: 'undo', entryId: d.entryId, requestId: undoId },
+          show: afterSave,
+          back: function (e) { afterSave(d, false, /^No connection/.test(e.message) ? undoId : null); }
+        });
       };
       card.appendChild(undo);
     }
     card.appendChild(el('button', { onclick: function () { say(''); closeProduct(); if (tab === 'stock') loadStock(); else { $('q').value = ''; clear($('results')); startScan(); } } },
       tab === 'stock' ? 'Back to list' : 'Scan next'));
     box.appendChild(card);
+    var settle = function (real) {
+      if (box.getAttribute('data-tok') !== String(mine) || box.hidden) return;
+      afterSave(real, false);
+    };
+    settle.alive = function () { return box.getAttribute('data-tok') === String(mine) && !box.hidden; };
+    return settle;
   }
 
   /* ---------- stock list ---------- */
   var shown = 40;
-  function loadStock() {
+  function loadStock(bg) {
     if (!allProducts.length) {
       try { allProducts = JSON.parse(localStorage.getItem('bs_stock') || '[]'); } catch (e) { allProducts = []; }
     }
-    if (allProducts.length) drawStock(); else $('stockTotal').textContent = 'Loading...';
+    var startMut = mut, had = allProducts.length > 0;
+    if (!bg) { if (had) drawStock(); else $('stockTotal').textContent = 'Loading...'; }
+    mark(1);
     api({ action: 'stock' }).then(function (d) {
+      mark(-1);
+      if (!session) return;
+      if (had && (busy || mut !== startMut)) return; /* a save happened meanwhile: this copy may be old */
+      var changed = !had || JSON.stringify(d.products) !== JSON.stringify(allProducts);
+      if (!changed && !(!bg && !had)) return;
       allProducts = d.products;
       try { localStorage.setItem('bs_stock', JSON.stringify(d.products)); } catch (e) { /* phone storage full */ }
-      drawStock();
-    }).catch(function (e) { say(e.message); });
+      if (tab === 'stock' && $('product').hidden) drawStock();
+    }, function (e) { mark(-1); if (!bg || e.code === 'AUTH') say(had && /^No connection/.test(e.message) ? 'No connection. Showing the last saved data.' : e.message); });
   }
   function filtered() {
     var words = $('filter').value.toLowerCase().split(/\s+/).filter(Boolean);
@@ -1056,8 +1289,12 @@
   }
 
   /* ---------- history ---------- */
-  function loadHistory() {
-    api({ action: 'recent' }).then(function (d) {
+  function loadHistory(fresh, bg) {
+    if (fresh) cdel('recent');
+    swr('recent', { action: 'recent' }, function (d) { if (tab === 'history' || tab === 'po') drawHistory(d); }, { bg: bg });
+  }
+  function drawHistory(d) {
+    {
       var box = $('historyList'), pos = $('poList');
       clear(box); clear(pos);
       if (!d.rows.length) box.appendChild(el('div', { class: 'card' }, 'No releases yet.'));
@@ -1071,7 +1308,8 @@
             run(b, function () {
               return api({ action: 'undo', entryId: r.id, requestId: id }).then(function (s) {
                 say('Undone. ' + s.product.name + ': ' + s.product.qty + ' in the back.', true);
-                loadHistory();
+                applyQty(s.product, s.product.qty); qcache = {};
+                loadHistory(true);
               });
             });
           };
@@ -1083,7 +1321,7 @@
         pos.appendChild(el('div', { class: 'card' }, el('b', {}, 'PO ' + p.po), ' ' + p.lines + ' lines, ' + p.units + ' units',
           el('div', { class: 'small' }, p.person + ', ' + p.at)));
       });
-    }).catch(function (e) { say(e.message); });
+    }
   }
 
   /* ---------- PO file (lead) ---------- */
@@ -1132,7 +1370,7 @@
       }, Promise.resolve()).then(function () {
         resetPo();
         say('Added: ' + added.join(', '), true);
-        loadHistory();
+        cdel('recvPos'); loadHistory(true);
       });
     });
   };
@@ -1148,7 +1386,7 @@
         localStorage.setItem('bs_session', JSON.stringify(d));
         localStorage.setItem('bs_name', d.name);
         $('pin').value = ''; $('pin2').value = ''; creatingPin = false; $('pin2Box').hidden = true;
-        show(); setTab('home');
+        show(); setTab('home'); setTimeout(warm, 0);
       }).catch(function (e) {
         if (e.code === 'NO_PIN') { creatingPin = true; $('pin2Box').hidden = false; }
         throw e;
@@ -1204,20 +1442,54 @@
     var q = $('q').value.trim();
     if (!q) return;
     stopScan(); say('');
-    api({ action: 'search', q: q }).then(function (d) { listProducts($('results'), d.matches, 'typed'); }).catch(function (e) { say(e.message); });
+    qcall('search', 's|' + q.toLowerCase(), { action: 'search', q: q }, function (d) {
+      if (tab === 'scan' && $('product').hidden) listProducts($('results'), d.matches, 'typed');
+    });
   }
+  /* typing searches by itself after a short pause (3+ characters); the button and Enter still search at once */
+  function debounce(fn, ms) { var t = null; return function () { clearTimeout(t); t = setTimeout(fn, ms); }; }
   $('searchBtn').onclick = search;
   $('q').onkeydown = function (e) { if (e.key === 'Enter') search(); };
+  $('q').oninput = debounce(function () { if ($('q').value.trim().length >= 3) search(); }, 600);
+  $('foundQ').oninput = debounce(function () { var v = $('foundQ').value.trim(); if (v.length >= 3) findFound({ q: v }); }, 600);
   $('filter').oninput = function () { shown = 40; drawStock(); };
   $('moreBtn').onclick = function () { shown += 40; drawStock(); };
   $('printStock').onclick = printStock;
   $('printRecv').onclick = printRecv;
   Array.prototype.forEach.call(document.querySelectorAll('[data-go]'), function (b) { b.onclick = function () { setTab(b.getAttribute('data-go')); }; });
   Array.prototype.forEach.call(document.querySelectorAll('nav button'), function (b) { b.onclick = function () { setTab(b.getAttribute('data-tab')); }; });
-  document.addEventListener('visibilitychange', function () { if (document.hidden) stopScan(); });
+  /* Warm the caches once after start so Stock, Receiving and History open instantly. All calls go out in parallel. */
+  function warm() {
+    if (warmed || !session) return;
+    warmed = true;
+    loadStock(true);
+    swr('recvPos', { action: 'recvPos' }, noop, { bg: true }).then(function (d) { if (d && d.pos) prefetchLines(d.pos); });
+    swr('recent', { action: 'recent' }, noop, { bg: true });
+  }
+  /* Background refresh of the screen being looked at: every 30 s, only while the page is visible and nothing is being saved. */
+  function refreshNow() {
+    if (!session || document.hidden || busy || recvRunning || scanning || !$('product').hidden) return;
+    lastRef = Date.now();
+    if (tab === 'home') loadHome(true);
+    else if (tab === 'stock') loadStock(true);
+    else if (tab === 'recv') { if ($('recvOne').hidden) loadRecv(true); else if (recvPo) openPo(recvPo, true); }
+    else if (tab === 'history' || tab === 'po') loadHistory(false, true);
+    else if (tab === 'found') loadFound(true);
+  }
+  setInterval(function () { if (!document.hidden) refreshNow(); }, 30000);
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) stopScan();
+    else if (Date.now() - lastRef > 30000) refreshNow();
+  });
+  /* Receiving is likely next when a finger lands on its button: make sure its list is warm */
+  Array.prototype.forEach.call(document.querySelectorAll('[data-tab="recv"],[data-go="recv"]'), function (b) {
+    b.addEventListener('pointerdown', function () {
+      if (session && cget('recvPos') === null) swr('recvPos', { action: 'recvPos' }, noop, { bg: true });
+    });
+  });
 
   show();
-  if (session && apiUrl()) setTab('home');
+  if (session && apiUrl()) { setTab('home'); warm(); }
 }());
 </script>
 </body>
