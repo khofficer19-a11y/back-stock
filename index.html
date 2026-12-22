@@ -262,6 +262,8 @@
     <div id="tab-history" hidden><div id="historyList"></div></div>
 
     <div id="tab-po" hidden>
+      <label for="bldg">Building these goods are received in</label>
+      <select id="bldg" style="width:100%;padding:12px;font-size:16px;margin-bottom:10px"><option value="">No building</option><option value="1">Building 1</option><option value="2">Building 2</option><option value="3">Building 3</option></select>
       <label for="file">PO files (.csv), one or several</label>
       <input id="file" type="file" accept=".csv,text/csv" multiple>
       <div id="poPreview" class="card" hidden></div>
@@ -555,7 +557,7 @@
     if (!d.pos.length) box.appendChild(el('div', { class: 'card' }, 'No POs loaded yet.'));
     d.pos.forEach(function (p) {
       box.appendChild(el('div', { class: 'item', onclick: function () { openPo(p.po); } },
-        el('div', { class: 'txt' }, el('b', {}, 'PO ' + p.po), el('div', { class: 'small' }, p.at)),
+        el('div', { class: 'txt' }, el('b', {}, 'PO ' + p.po + (p.bldg ? ' · Building ' + p.bldg : '')), el('div', { class: 'small' }, p.at)),
         el('div', { class: 'small' }, p.counted + ' of ' + p.lines + ' counted' + (p.toApprove ? ', ' + p.toApprove + ' to approve' : ''))));
     });
   }
@@ -1069,7 +1071,7 @@
             if (!v.items.length) { say('Nothing from PO ' + v.po + ' is left in the back.'); return; }
             clear(box); review('Send PO ' + v.po, v.items, v.po);
           }).catch(function (e) { say(e.message); });
-        } }, el('div', { class: 'txt' }, el('b', {}, 'PO ' + p.po), el('div', { class: 'small' }, p.at)), el('div', { class: 'small' }, p.lines + ' lines')));
+        } }, el('div', { class: 'txt' }, el('b', {}, 'PO ' + p.po + (p.bldg ? ' · Building ' + p.bldg : '')), el('div', { class: 'small' }, p.at)), el('div', { class: 'small' }, p.lines + ' lines')));
       });
     });
   }
@@ -1087,7 +1089,7 @@
         } },
         tick ? el('div', { class: 'tick' }, picked[p.pid] ? '\u2611' : '\u2610') : null,
         pic(p),
-        el('div', { class: 'txt' }, p.name, el('div', { class: 'small' }, p.upc), p.loc ? el('div', { class: 'small' }, locText(p.loc)) : null),
+        el('div', { class: 'txt' }, p.name, el('div', { class: 'small' }, p.upc), p.bldg ? el('div', { class: 'small' }, 'Building ' + p.bldg) : null, p.loc ? el('div', { class: 'small' }, locText(p.loc)) : null),
         el('div', { class: 'q' }, p.qty)));
     });
   }
@@ -1274,8 +1276,8 @@
   function printStock() {
     var rows = filtered();
     if (!rows.length) { say('Nothing to print yet.'); return; }
-    printReport('Backstock Building Inventory', ['#', 'Product', 'UPC', 'Shelf', 'Qty'],
-      rows.map(function (p, i) { return [i + 1, p.name, p.upc, p.loc ? p.loc : '', p.qty]; }),
+    printReport('Backstock Building Inventory', ['#', 'Product', 'UPC', 'Bldg', 'Shelf', 'Qty'],
+      rows.map(function (p, i) { return [i + 1, p.name, p.upc, p.bldg ? p.bldg : '', p.loc ? p.loc : '', p.qty]; }),
       rows.length + ' products, ' + rows.reduce(function (n, p) { return n + p.qty; }, 0) + ' units. Shelf = aisle-section-shelf.');
   }
   function printRecv() {
@@ -1318,7 +1320,7 @@
         box.appendChild(card);
       });
       d.pos.forEach(function (p) {
-        pos.appendChild(el('div', { class: 'card' }, el('b', {}, 'PO ' + p.po), ' ' + p.lines + ' lines, ' + p.units + ' units',
+        pos.appendChild(el('div', { class: 'card' }, el('b', {}, 'PO ' + p.po + (p.bldg ? ' · Building ' + p.bldg : '')), ' ' + p.lines + ' lines, ' + p.units + ' units',
           el('div', { class: 'small' }, p.person + ', ' + p.at)));
       });
     }
@@ -1342,7 +1344,7 @@
     files.reduce(function (chain, f) {
       return chain.then(function () {
         return readText(f).then(function (csv) {
-          return api({ action: 'loadPo', csv: csv, preview: true }).then(function (d) {
+          return api({ action: 'loadPo', csv: csv, preview: true, building: $('bldg').value }).then(function (d) {
             ready.push({ csv: csv, requestId: newId() });
             lines.push('PO ' + d.po + ': ' + (d.already ? 'already loaded, only photos will be added' : d.lines + ' lines, ' + d.units + ' units'));
           }, function (e) { lines.push(f.name + ': NOT added. ' + e.message); });
@@ -1360,12 +1362,12 @@
 
   $('loadBtn').onclick = function () {
     if (!poFile) return;
-    var list = poFile;
+    var list = poFile, bld = $('bldg').value;
     run($('loadBtn'), function () {
       var added = [];
       return list.reduce(function (chain, file) {
         return chain.then(function () {
-          return api({ action: 'loadPo', csv: file.csv, requestId: file.requestId }).then(function (d) { added.push('PO ' + d.po); });
+          return api({ action: 'loadPo', csv: file.csv, requestId: file.requestId, building: bld }).then(function (d) { added.push('PO ' + d.po); });
         });
       }, Promise.resolve()).then(function () {
         resetPo();
