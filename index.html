@@ -98,6 +98,16 @@
     #report .meta{font-size:13px;margin:3px 0}
     #report .sign{display:flex;gap:40px;margin-top:34px}
     #report .sign div{flex:1;border-top:1px solid #14110C;padding-top:4px}
+    /* luxury look (release note): ivory page, double gold frame, serif title */
+    #report.lux{background:#FBF7EA;border:5px double #B8892B;padding:16px 20px;min-height:250mm;-webkit-print-color-adjust:exact;print-color-adjust:exact;box-sizing:border-box}
+    #report.lux .head{border-bottom:1px solid #B8892B;padding-bottom:10px}
+    #report.lux img{width:150px}
+    #report.lux h2{font-size:26px;letter-spacing:1px;color:#14110C}
+    #report.lux .meta{font-size:13px;padding:2px 0}
+    #report.lux .meta b{color:#8A6A1E;font-family:Georgia,serif}
+    #report.lux td{font-size:12px;padding:6px 6px}
+    #report.lux .total{background:#14110C;color:#E7C874;border-top:none;padding:8px 10px;font-family:Georgia,serif;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+    #report.lux .sign{margin-top:60px}
   }
 
   /* luxury dashboard */
@@ -1280,7 +1290,7 @@
   /* ---------- printed report ---------- */
   function printReport(title, heads, rows, total, opts) {
     opts = opts || {};
-    var box = $('report'); clear(box);
+    var box = $('report'); clear(box); box.className = opts.lux ? 'lux' : '';
     var logo = document.querySelector('header img');
     var thead = el('tr', {}); heads.forEach(function (x, i) { thead.appendChild(el('th', { class: i >= heads.length - 1 ? 'n' : '' }, x)); });
     var table = el('table', {}, el('thead', {}, thead)), body = el('tbody', {});
@@ -1382,7 +1392,7 @@
     printReport('Release Note ' + n.serial, ['#', 'Product', 'UPC', 'Qty'],
       n.items.map(function (it, i) { return [i + 1, it.name, it.upc, it.qty]; }),
       n.items.length + ' products, ' + n.items.reduce(function (s, it) { return s + it.qty; }, 0) + ' units',
-      { date: n.at, meta: [['Released from', 'Building ' + n.bldg], ['To', 'Main floor'], ['Recipient', n.recipient], ['Released by', n.person]],
+      { lux: true, date: n.at, meta: [['Released from', 'Building ' + n.bldg], ['To', 'Main floor'], ['Recipient', n.recipient], ['Released by', n.person]],
         sign: ['Released by: ' + n.person + '  (signature)', 'Received by: ' + n.recipient + '  (signature)'] });
   }
   function noteFind(body) {
