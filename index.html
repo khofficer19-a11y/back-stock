@@ -1390,10 +1390,29 @@
     api(body).then(function (d) {
       var box = $('noteResults'); clear(box);
       if (!d.matches.length) { say('Not in back stock. Scan again or type the name.'); return; }
-      if (d.matches.length === 1) { noteAdd(d.matches[0]); return; }
+      if (d.matches.length === 1 && body.code) { noteAdd(d.matches[0]); return; }
+      /* typed search: tick as many products as needed, then add them all at once */
+      var ticks = [];
+      var addBtn = el('button', {}, 'Add ticked items');
+      var count = function () { var n = ticks.filter(function (t) { return t.cb.checked; }).length; addBtn.textContent = n ? 'Add ' + n + ' ticked item' + (n > 1 ? 's' : '') : 'Add ticked items'; addBtn.disabled = !n; };
+      var allBtn = el('button', { class: 'alt' }, 'Tick all with stock');
+      allBtn.onclick = function () { ticks.forEach(function (t) { if (t.p.qty > 0) t.cb.checked = true; }); count(); };
+      box.appendChild(el('div', { style: 'display:flex;gap:8px;flex-wrap:wrap' }, allBtn, addBtn));
       d.matches.forEach(function (p) {
-        box.appendChild(el('div', { class: 'item', onclick: function () { noteAdd(p); } }, pic(p), el('div', { class: 'txt' }, p.name, el('div', { class: 'small' }, p.upc)), el('div', { class: 'q' }, p.qty)));
+        var cb = el('input', { type: 'checkbox', style: 'width:26px;height:26px;flex:none' });
+        if (!(p.qty > 0)) cb.disabled = true;
+        cb.onchange = count;
+        ticks.push({ p: p, cb: cb });
+        box.appendChild(el('label', { class: 'item', style: 'cursor:pointer' }, cb, pic(p), el('div', { class: 'txt' }, p.name, el('div', { class: 'small' }, p.upc + (p.qty > 0 ? '' : ' | none in the back'))), el('div', { class: 'q' }, p.qty)));
       });
+      addBtn.onclick = function () {
+        ticks.forEach(function (t) {
+          if (!t.cb.checked) return;
+          if (!noteLines.some(function (l) { return l.pid === t.p.pid; })) noteLines.push({ pid: t.p.pid, name: t.p.name, upc: t.p.upc, qty: t.p.qty, bldg: t.p.bldg || '', take: 1 });
+        });
+        noteSaveId = newId(); clear(box); $('noteQ').value = ''; drawNote();
+      };
+      count();
     }).catch(function (e) { say(e.message); });
   }
   function saveNote() {
