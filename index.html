@@ -261,6 +261,10 @@
 
     <div id="tab-stock" hidden>
       <div id="tiles" class="tiles"></div>
+      <button id="stockScan">Scan barcode to see how many</button>
+      <button id="stockStop" class="alt" hidden>Stop camera</button>
+      <div id="stockReader"></div>
+      <div id="stockScanOut"></div>
       <button id="printStock" class="alt">Print report</button>
       <input id="filter" type="search" placeholder="Filter by name or code" autocomplete="off">
       <div id="chips" class="chips"></div>
@@ -498,7 +502,7 @@
     ['home', 'scan', 'note', 'stock', 'recv', 'history', 'po', 'found'].forEach(function (x) { $('tab-' + x).hidden = x !== t; });
     Array.prototype.forEach.call(document.querySelectorAll('nav button'), function (b) { b.className = b.getAttribute('data-tab') === t ? 'on' : ''; });
     if (t === 'home') loadHome();
-    if (t === 'stock') loadStock();
+    if (t === 'stock') { clear($('stockScanOut')); loadStock(); }
     if (t === 'recv') loadRecv();
     if (t === 'history' || t === 'po') loadHistory();
     if (t === 'found') { $('foundQ').value = ''; clear($('foundResults')); loadFound(); }
@@ -998,7 +1002,7 @@
 
   function stopScan() {
     var s = scanner;
-    scanner = null; scanning = false; $('foundScan').hidden = false; $('foundStop').hidden = true; $('scanBtn').hidden = false; $('stopBtn').hidden = true; $('recvScan').hidden = false; $('recvStop').hidden = true; $('noteScan').hidden = false; $('noteStop').hidden = true;
+    scanner = null; scanning = false; $('foundScan').hidden = false; $('foundStop').hidden = true; $('scanBtn').hidden = false; $('stopBtn').hidden = true; $('recvScan').hidden = false; $('recvStop').hidden = true; $('noteScan').hidden = false; $('noteStop').hidden = true; $('stockScan').hidden = false; $('stockStop').hidden = true;
     if (!s) return;
     try { s.stop().then(function () { s.clear(); }).catch(function () {}); } catch (e) { /* not started yet; handled after start */ }
   }
@@ -1620,6 +1624,19 @@
   $('noteBldg').onchange = drawNote;
   $('noteQ').onkeydown = function (e) { if (e.key === 'Enter' && $('noteQ').value.trim()) noteFind({ q: $('noteQ').value.trim() }); };
   $('noteQ').oninput = debounce(function () { var v = $('noteQ').value.trim(); if (v.length >= 3) noteFind({ q: v }); }, 600);
+  $('stockScan').onclick = function () {
+    stopScan(); clear($('stockScanOut'));
+    startScan({ reader: 'stockReader', onCode: function (text, format) {
+      api({ action: 'lookup', code: text, format: format }).then(function (d) {
+        var box = $('stockScanOut'); clear(box);
+        if (!d.matches.length) { say('Code ' + d.code + ' is not in back stock (0 here).'); return; }
+        listProducts(box, d.matches, 'scan');
+        say(d.matches.length === 1 ? d.matches[0].name + ': ' + d.matches[0].qty + ' in the back' : d.matches.length + ' products found', true);
+      }).catch(function (e) { say(e.message); });
+    } });
+    $('stockScan').hidden = true; $('stockStop').hidden = false;
+  };
+  $('stockStop').onclick = stopScan;
   $('printStock').onclick = printStock;
   $('printRecv').onclick = printRecv;
   Array.prototype.forEach.call(document.querySelectorAll('[data-go]'), function (b) { b.onclick = function () { setTab(b.getAttribute('data-go')); }; });
