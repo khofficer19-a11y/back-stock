@@ -95,6 +95,7 @@
     #report tr{break-inside:avoid}
     #report .n{text-align:right;white-space:nowrap}
     #report .total{margin-top:8px;text-align:right;font-weight:700;border-top:2px solid #B8892B;padding-top:5px}
+    #report .meta{font-size:13px;margin:3px 0}
     #report .sign{display:flex;gap:40px;margin-top:34px}
     #report .sign div{flex:1;border-top:1px solid #14110C;padding-top:4px}
   }
@@ -185,6 +186,7 @@
     <nav>
       <button data-tab="home"><i>&#127968;</i>Home</button>
       <button data-tab="scan"><i>&#128666;</i>Send out</button>
+      <button data-tab="note"><i>&#128221;</i>Release note</button>
       <button data-tab="stock"><i>&#128230;</i>Stock</button>
       <button data-tab="recv"><i>&#9989;</i>Receiving</button>
       <button data-tab="history"><i>&#128337;</i>History</button>
@@ -226,6 +228,25 @@
       <input id="q" type="search" autocomplete="off">
       <button id="searchBtn" class="alt">Search</button>
       <div id="results"></div>
+    </div>
+
+    <div id="tab-note" hidden>
+      <h3>New release note</h3>
+      <label for="noteBldg">Released from building</label>
+      <select id="noteBldg" style="width:100%;padding:12px;font-size:16px;margin-bottom:10px"><option value="">Choose the building</option><option value="1">Building 1</option><option value="2">Building 2</option><option value="3">Building 3</option></select>
+      <label for="noteTo">Recipient (who receives it on the main floor)</label>
+      <input id="noteTo" type="text" autocomplete="off" maxlength="60">
+      <button id="noteScan">Scan barcode</button>
+      <button id="noteStop" class="alt" hidden>Stop camera</button>
+      <div id="noteReader"></div>
+      <label for="noteQ">Or type UPC or name</label>
+      <input id="noteQ" type="search" autocomplete="off">
+      <div id="noteResults"></div>
+      <div id="noteLines"></div>
+      <div id="noteTotal" class="small"></div>
+      <button id="noteSave" hidden>Save and print note</button>
+      <h3>Past release notes</h3>
+      <div id="noteList"></div>
     </div>
 
     <div id="tab-stock" hidden>
@@ -464,13 +485,14 @@
 
   function setTab(t) {
     tab = t; say(''); closeProduct(); stopScan();
-    ['home', 'scan', 'stock', 'recv', 'history', 'po', 'found'].forEach(function (x) { $('tab-' + x).hidden = x !== t; });
+    ['home', 'scan', 'note', 'stock', 'recv', 'history', 'po', 'found'].forEach(function (x) { $('tab-' + x).hidden = x !== t; });
     Array.prototype.forEach.call(document.querySelectorAll('nav button'), function (b) { b.className = b.getAttribute('data-tab') === t ? 'on' : ''; });
     if (t === 'home') loadHome();
     if (t === 'stock') loadStock();
     if (t === 'recv') loadRecv();
     if (t === 'history' || t === 'po') loadHistory();
     if (t === 'found') { $('foundQ').value = ''; clear($('foundResults')); loadFound(); }
+    if (t === 'note') { clear($('noteResults')); drawNote(); loadNotes(); }
   }
 
   /* ---------- found on the floor ---------- */
@@ -966,7 +988,7 @@
 
   function stopScan() {
     var s = scanner;
-    scanner = null; scanning = false; $('foundScan').hidden = false; $('foundStop').hidden = true; $('scanBtn').hidden = false; $('stopBtn').hidden = true; $('recvScan').hidden = false; $('recvStop').hidden = true;
+    scanner = null; scanning = false; $('foundScan').hidden = false; $('foundStop').hidden = true; $('scanBtn').hidden = false; $('stopBtn').hidden = true; $('recvScan').hidden = false; $('recvStop').hidden = true; $('noteScan').hidden = false; $('noteStop').hidden = true;
     if (!s) return;
     try { s.stop().then(function () { s.clear(); }).catch(function () {}); } catch (e) { /* not started yet; handled after start */ }
   }
@@ -1256,7 +1278,8 @@
   }
 
   /* ---------- printed report ---------- */
-  function printReport(title, heads, rows, total) {
+  function printReport(title, heads, rows, total, opts) {
+    opts = opts || {};
     var box = $('report'); clear(box);
     var logo = document.querySelector('header img');
     var thead = el('tr', {}); heads.forEach(function (x, i) { thead.appendChild(el('th', { class: i >= heads.length - 1 ? 'n' : '' }, x)); });
@@ -1267,10 +1290,11 @@
       body.appendChild(tr);
     });
     table.appendChild(body);
-    box.appendChild(el('div', { class: 'head' }, el('img', { src: logo ? logo.src : '', alt: 'H&K Distribution' }), el('h2', {}, title), el('div', {}, new Date().toLocaleDateString('en-US'))));
+    box.appendChild(el('div', { class: 'head' }, el('img', { src: logo ? logo.src : '', alt: 'H&K Distribution' }), el('h2', {}, title), el('div', {}, opts.date || new Date().toLocaleDateString('en-US'))));
+    (opts.meta || []).forEach(function (m) { box.appendChild(el('div', { class: 'meta' }, el('b', {}, m[0] + ': '), m[1])); });
     box.appendChild(table);
     box.appendChild(el('div', { class: 'total' }, total));
-    box.appendChild(el('div', { class: 'sign' }, el('div', {}, 'Prepared by: Khaled Tanta'), el('div', {}, 'Approved by: Ahmed Helmi')));
+    box.appendChild((opts.sign ? el('div', { class: 'sign' }, el('div', {}, opts.sign[0]), el('div', {}, opts.sign[1])) : el('div', { class: 'sign' }, el('div', {}, 'Prepared by: Khaled Tanta'), el('div', {}, 'Approved by: Ahmed Helmi'))));
     setTimeout(function () { window.print(); }, 300);
   }
   function printStock() {
@@ -1288,6 +1312,107 @@
         return lead ? [l.name, l.upc, l.ordered, c, l.diff === null ? '' : l.diff] : [l.name, l.upc, c];
       }),
       recvData.filter(function (l) { return l.counted !== null; }).length + ' of ' + recvData.length + ' lines counted');
+  }
+
+  /* ---------- release notes ---------- */
+  var noteLines = [], noteSaveId = newId(), noteBusyOpen = false;
+  function noteKey() { return 'bs_note_' + (session ? session.name : ''); }
+  function noteDraft() { try { return JSON.parse(localStorage.getItem(noteKey()) || 'null'); } catch (e) { return null; } }
+  function setNoteDraft(d) { try { if (d) localStorage.setItem(noteKey(), JSON.stringify(d)); else localStorage.removeItem(noteKey()); } catch (e) { /* ignore */ } }
+  /* Opening the tab takes a new serial; an opened but empty note is reused so numbers are not wasted. */
+  function ensureNote() {
+    if (noteDraft() || noteBusyOpen) return;
+    noteBusyOpen = true;
+    api({ action: 'noteOpen', requestId: newId() }).then(function (d) { setNoteDraft({ serial: d.serial, at: d.at }); noteLines = []; noteSaveId = newId(); drawNote(); })
+      .catch(function (e) { say(e.message); }).then(function () { noteBusyOpen = false; });
+  }
+  function noteBldgWarn(l) {
+    var b = $('noteBldg').value;
+    return b && l.bldg && l.bldg.split(', ').indexOf(b) < 0 ? 'Received in Building ' + l.bldg + ', not ' + b + '.' : '';
+  }
+  function noteAdd(p) {
+    say('');
+    if (!(p.qty > 0)) { say(p.name + ' has none in the back.'); return; }
+    var ex = noteLines.filter(function (l) { return l.pid === p.pid; })[0];
+    if (ex) ex.take = Math.min(ex.take + 1, ex.qty);
+    else noteLines.push({ pid: p.pid, name: p.name, upc: p.upc, qty: p.qty, bldg: p.bldg || '', take: 1 });
+    noteSaveId = newId(); clear($('noteResults')); $('noteQ').value = ''; drawNote();
+  }
+  function noteSet(l, n) {
+    l.take = Math.max(0, Math.min(l.qty, Math.floor(Number(n) || 0)));
+    noteSaveId = newId(); drawNote();
+  }
+  function drawNote() {
+    var d = noteDraft(), box = $('noteLines'); clear(box);
+    $('tab-note').querySelector('h3').textContent = d ? 'Release note ' + d.serial : 'New release note';
+    var units = 0;
+    noteLines.forEach(function (l) {
+      units += l.take;
+      var inp = el('input', { type: 'number', inputmode: 'numeric', min: '0', step: '1', value: String(l.take), style: 'width:80px;text-align:center;font-size:20px;padding:10px' });
+      inp.onchange = function () { noteSet(l, inp.value); };
+      var step = function (label, fn) { return el('button', { class: 'alt', style: 'width:56px;font-size:24px;padding:8px', onclick: fn }, label); };
+      var quick = el('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;margin-top:6px' });
+      [5, 10, 25].forEach(function (n) { if (n < l.qty) quick.appendChild(el('button', { class: 'alt', style: 'padding:6px 12px', onclick: function () { noteSet(l, l.take + n); } }, '+' + n)); });
+      quick.appendChild(el('button', { class: 'alt', style: 'padding:6px 12px', onclick: function () { noteSet(l, l.qty); } }, 'All ' + l.qty));
+      quick.appendChild(el('button', { class: 'alt', style: 'padding:6px 12px', onclick: function () { noteLines = noteLines.filter(function (x) { return x !== l; }); noteSaveId = newId(); drawNote(); } }, 'Remove'));
+      var warn = noteBldgWarn(l);
+      box.appendChild(el('div', { class: 'card' }, el('div', {}, l.name), el('div', { class: 'small' }, l.upc + ' | in the back: ' + l.qty + (l.bldg ? ' | Building ' + l.bldg : '')),
+        warn ? el('div', { class: 'msg err', style: 'margin:4px 0' }, warn) : null,
+        el('div', { style: 'display:flex;gap:8px;align-items:center;margin-top:6px' }, step('−', function () { noteSet(l, l.take - 1); }), inp, step('+', function () { noteSet(l, l.take + 1); })), quick));
+    });
+    $('noteTotal').textContent = noteLines.length ? noteLines.length + ' products, ' + units + ' units' : '';
+    $('noteSave').hidden = !noteLines.length;
+  }
+  function loadNotes() {
+    ensureNote();
+    swr('notes', { action: 'noteList' }, function (d) { if (tab === 'note') drawNoteList(d); }, {});
+  }
+  function drawNoteList(d) {
+    var box = $('noteList'); clear(box);
+    var rows = d.notes.filter(function (n) { return n.status === 'Saved'; });
+    if (!rows.length) box.appendChild(el('div', { class: 'card' }, 'No saved notes yet.'));
+    rows.forEach(function (n) {
+      var b = el('button', { class: 'alt' }, 'Print again');
+      b.onclick = function () { run(b, function () { return api({ action: 'noteGet', serial: n.serial }).then(printNote); }); };
+      box.appendChild(el('div', { class: 'card' }, el('b', {}, n.serial), ' Building ' + n.bldg + ' to ' + n.recipient,
+        el('div', { class: 'small' }, n.at + ', ' + n.person + ', ' + n.lines + ' products, ' + n.units + ' units'), b));
+    });
+  }
+  function printNote(n) {
+    printReport('Release Note ' + n.serial, ['#', 'Product', 'UPC', 'Qty'],
+      n.items.map(function (it, i) { return [i + 1, it.name, it.upc, it.qty]; }),
+      n.items.length + ' products, ' + n.items.reduce(function (s, it) { return s + it.qty; }, 0) + ' units',
+      { date: n.at, meta: [['Released from', 'Building ' + n.bldg], ['To', 'Main floor'], ['Recipient', n.recipient], ['Released by', n.person]],
+        sign: ['Released by: ' + n.person + '  (signature)', 'Received by: ' + n.recipient + '  (signature)'] });
+  }
+  function noteFind(body) {
+    stopScan(); say(''); body.action = body.code ? 'lookup' : 'search';
+    api(body).then(function (d) {
+      var box = $('noteResults'); clear(box);
+      if (!d.matches.length) { say('Not in back stock. Scan again or type the name.'); return; }
+      if (d.matches.length === 1) { noteAdd(d.matches[0]); return; }
+      d.matches.forEach(function (p) {
+        box.appendChild(el('div', { class: 'item', onclick: function () { noteAdd(p); } }, pic(p), el('div', { class: 'txt' }, p.name, el('div', { class: 'small' }, p.upc)), el('div', { class: 'q' }, p.qty)));
+      });
+    }).catch(function (e) { say(e.message); });
+  }
+  function saveNote() {
+    var d = noteDraft(), b = $('noteSave');
+    if (!d) { say('The note is not open yet. Wait a moment.'); return; }
+    if (!$('noteBldg').value) { say('Choose the building first.'); return; }
+    if (!$('noteTo').value.trim()) { say('Type the recipient name.'); return; }
+    var lines = noteLines.filter(function (l) { return l.take > 0; });
+    if (!lines.length) { say('Add at least one product with a quantity above 0.'); return; }
+    run(b, function () {
+      return api({ action: 'noteSave', serial: d.serial, building: $('noteBldg').value, recipient: $('noteTo').value.trim(), requestId: noteSaveId,
+        items: lines.map(function (l) { return { pid: l.pid, qty: l.take }; }) })
+        .then(function (r) {
+          lines.forEach(function (l) { applyQty({ pid: l.pid }, l.qty - l.take); });
+          setNoteDraft(null); noteLines = []; noteSaveId = newId(); $('noteTo').value = ''; cdel('notes'); cdel('recent');
+          say('Saved as ' + r.serial + '. Printing...', true);
+          return api({ action: 'noteGet', serial: r.serial }).then(function (n) { printNote(n); drawNote(); loadNotes(); });
+        });
+    });
   }
 
   /* ---------- history ---------- */
@@ -1456,6 +1581,16 @@
   $('foundQ').oninput = debounce(function () { var v = $('foundQ').value.trim(); if (v.length >= 3) findFound({ q: v }); }, 600);
   $('filter').oninput = function () { shown = 40; drawStock(); };
   $('moreBtn').onclick = function () { shown += 40; drawStock(); };
+  $('noteScan').onclick = function () {
+    stopScan();
+    startScan({ reader: 'noteReader', onCode: function (text, format) { noteFind({ code: text, format: format }); } });
+    $('noteScan').hidden = true; $('noteStop').hidden = false;
+  };
+  $('noteStop').onclick = stopScan;
+  $('noteSave').onclick = saveNote;
+  $('noteBldg').onchange = drawNote;
+  $('noteQ').onkeydown = function (e) { if (e.key === 'Enter' && $('noteQ').value.trim()) noteFind({ q: $('noteQ').value.trim() }); };
+  $('noteQ').oninput = debounce(function () { var v = $('noteQ').value.trim(); if (v.length >= 3) noteFind({ q: v }); }, 600);
   $('printStock').onclick = printStock;
   $('printRecv').onclick = printRecv;
   Array.prototype.forEach.call(document.querySelectorAll('[data-go]'), function (b) { b.onclick = function () { setTab(b.getAttribute('data-go')); }; });
