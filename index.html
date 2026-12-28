@@ -121,6 +121,7 @@
   .cam{position:relative;background:#000;border-radius:6px;overflow:hidden;line-height:0}
   .cam video{width:100%;max-height:60vh;object-fit:cover;display:block}
   .cam .guide{position:absolute;left:5%;right:5%;top:28%;bottom:28%;border:3px solid #E7C874;border-radius:6px;box-shadow:0 0 0 999px rgba(0,0,0,.35);pointer-events:none}
+  .cam .scaninfo{position:absolute;left:8px;bottom:6px;line-height:1.2;font-size:11px;color:#E7C874;background:rgba(0,0,0,.5);padding:2px 6px;border-radius:3px}
   .cam .light{position:absolute;right:8px;bottom:8px;line-height:1.2;padding:8px 12px;font-size:14px}
 
   /* luxury dashboard */
@@ -330,7 +331,7 @@
 
 <div id="upd" hidden>updating...</div>
 <div id="report"></div>
-<script src="https://cdn.jsdelivr.net/npm/barcode-detector@3.2.6/dist/iife/ponyfill.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/zxing-wasm@3.1.9/dist/iife/reader/index.js"></script>
 <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
 <script>
 (function () {
@@ -970,18 +971,33 @@
      compiled (WASM) reader that is much faster and more sensitive than the old JavaScript one.
      The camera runs at high resolution with continuous focus. The old reader stays as a fallback. */
   var SCAN_FORMATS = ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128', 'itf'];
+  var ZX_OPTS = { formats: ['EAN-13', 'EAN-8', 'UPC-A', 'UPC-E', 'Code128', 'ITF'], maxNumberOfSymbols: 1, tryHarder: true, tryRotate: true, tryInvert: false, tryDownscale: true };
   var detectorObj = null;
-  function detectorCtor() { return window.BarcodeDetector || (window.BarcodeDetectionAPI && window.BarcodeDetectionAPI.BarcodeDetector) || null; }
+  /* The phone's own reader if it has one; otherwise the compiled ZXing reader (1-2 ms per frame on a computer). */
   function getDetector() {
     if (detectorObj) return detectorObj;
-    var C = detectorCtor(); if (!C) return null;
-    try { detectorObj = new C({ formats: SCAN_FORMATS }); } catch (e) { try { detectorObj = new C(); } catch (e2) { detectorObj = null; } }
+    if (window.BarcodeDetector) {
+      try { detectorObj = { native: true, det: new window.BarcodeDetector({ formats: SCAN_FORMATS }) }; }
+      catch (e) { try { detectorObj = { native: true, det: new window.BarcodeDetector() }; } catch (e2) { detectorObj = null; } }
+      if (detectorObj) return detectorObj;
+    }
+    if (window.ZXingWASM && window.ZXingWASM.readBarcodes) detectorObj = { native: false, det: null };
     return detectorObj;
+  }
+  var ZX_NAMES = { EAN13: 'EAN_13', EAN8: 'EAN_8', UPCA: 'UPC_A', UPCE: 'UPC_E', CODE128: 'CODE_128', ITF: 'ITF' };
+  function zxFormat(f) { var k = String(f || '').toUpperCase().replace(/[^A-Z0-9]/g, ''); return ZX_NAMES[k] || k; }
+  /* Look at one picture. Resolves to [{rawValue, format}] (empty when no code is seen). */
+  function readFrame(d, src) {
+    if (d.native) return d.det.detect(src);
+    var cx = src.getContext('2d', { willReadFrequently: true });
+    return window.ZXingWASM.readBarcodes(cx.getImageData(0, 0, src.width, src.height), ZX_OPTS).then(function (rs) {
+      return rs.filter(function (r) { return r.text && r.isValid !== false; }).map(function (r) { return { rawValue: r.text, format: zxFormat(r.format) }; });
+    });
   }
   /* Warm up the reader while the page loads, so the first scan is not slow. */
   function warmDetector() {
     var d = getDetector(); if (!d) { setTimeout(warmDetector, 1500); return; }
-    try { var c = document.createElement('canvas'); c.width = 64; c.height = 64; d.detect(c).catch(function () {}); } catch (e) { /* ignore */ }
+    try { var c = document.createElement('canvas'); c.width = 64; c.height = 64; c.getContext('2d').fillRect(0, 0, 4, 4); readFrame(d, c).catch(function () {}); } catch (e) { /* ignore */ }
   }
   window.addEventListener('load', function () { setTimeout(warmDetector, 300); });
 
@@ -993,7 +1009,9 @@
     video.muted = true; video.setAttribute('playsinline', ''); video.setAttribute('muted', '');
     wrap.appendChild(video); wrap.appendChild(el('div', { class: 'guide' }));
     canvas = document.createElement('canvas'); ctx = canvas.getContext('2d', { willReadFrequently: true });
-    var native = !!window.BarcodeDetector;
+    var native = !!det.native, frames = 0, msSum = 0;
+    var info = el('div', { class: 'scaninfo' }, native ? 'Reader: phone (native)' : 'Reader: fast (WASM)');
+    wrap.appendChild(info);
     function finish(code) {
       var text = code.rawValue, fmt = String(code.format || '').toUpperCase();
       /* a UPC-A read as EAN-13 gets an extra leading 0: give back the 12-digit UPC-A */
@@ -1012,18 +1030,20 @@
       if (busy || video.readyState < 2 || !video.videoWidth) { timer = setTimeout(tick, 40); return; }
       busy = true;
       var vw = video.videoWidth, vh = video.videoHeight, src = video, p;
-      /* every other try looks only at the middle band (faster); the rest look at the whole picture */
+      /* two tries out of three look only inside the gold box (small and fast); every third looks at the whole picture */
       if (!native) {
-        var full = (turn++ % 3) === 2, sx = 0, sy = full ? 0 : Math.floor(vh * 0.2), sw = vw, sh = full ? vh : Math.floor(vh * 0.6);
-        var scale = Math.min(1, 1280 / sw);
+        var full = (turn++ % 3) === 2, sx = full ? 0 : Math.floor(vw * 0.05), sy = full ? 0 : Math.floor(vh * 0.26), sw = full ? vw : Math.floor(vw * 0.9), sh = full ? vh : Math.floor(vh * 0.48);
+        var scale = Math.min(1, 1000 / sw);
         canvas.width = Math.round(sw * scale); canvas.height = Math.round(sh * scale);
         ctx.drawImage(video, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
         src = canvas;
       }
-      try { p = det.detect(src); } catch (e) { p = Promise.reject(e); }
+      var t0 = performance.now();
+      try { p = readFrame(det, src); } catch (e) { p = Promise.reject(e); }
       p.then(function (codes) {
         busy = false;
         if (stopped) return;
+        msSum += performance.now() - t0; if (++frames % 8 === 0) { info.textContent = (native ? 'Reader: phone (native) ' : 'Reader: fast (WASM) ') + Math.round(msSum / 8) + ' ms/frame'; msSum = 0; }
         for (var i = 0; i < codes.length; i++) { if (codes[i].rawValue && finish(codes[i])) return; }
         timer = setTimeout(tick, 15);
       }).catch(function () { busy = false; if (!stopped) timer = setTimeout(tick, 120); });
@@ -1032,7 +1052,7 @@
       start: function () {
         clear(box); box.appendChild(wrap);
         var tries = [
-          { video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false },
+          { video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
           { video: { facingMode: 'environment' }, audio: false },
           { video: true, audio: false }];
         var open = function (i) {
@@ -1069,6 +1089,7 @@
     var fast = !!getDetector() && !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
     if (!fast && !window.Html5Qrcode) { say('The scanner did not load. Check the internet and reload. You can still type the code.'); return; }
     var onFast = null;
+    if (!fast) say('The fast reader did not load, so the slower backup reader is used. Reload the page to get the fast one.');
     if (fast) {
       scanner = fastScanner(readerId, function (text, result) { if (onFast) onFast(text, result); });
     } else {
