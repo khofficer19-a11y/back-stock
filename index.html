@@ -1513,7 +1513,15 @@
     var units = 0;
     noteLines.forEach(function (l) {
       units += l.take;
-      var inp = el('input', { type: 'number', inputmode: 'numeric', min: '0', step: '1', value: String(l.take), style: 'width:80px;text-align:center;font-size:20px;padding:10px' });
+      var warnEl = el('div', { class: 'small', style: 'color:#b00020' });
+      var inp = el('input', { type: 'number', inputmode: 'numeric', min: '0', max: String(l.qty), step: '1', value: String(l.take), style: 'width:80px;text-align:center;font-size:20px;padding:10px' });
+      /* Typing replaces the old number (select on tap) and counts live, so Save never uses a stale 1. */
+      inp.onfocus = function () { try { inp.select(); } catch (e) { /* ignore */ } };
+      inp.onclick = inp.onfocus;
+      inp.oninput = function () {
+        l.take = Math.max(0, Math.min(l.qty, Math.floor(Number(inp.value) || 0))); noteSaveId = newId(); noteTotalDraw();
+        warnEl.textContent = Number(inp.value) > l.qty ? 'Only ' + l.qty + ' in the back.' : '';
+      };
       inp.onchange = function () { noteSet(l, inp.value); };
       var step = function (label, fn) { return el('button', { class: 'alt', style: 'width:56px;font-size:24px;padding:8px', onclick: fn }, label); };
       var quick = el('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;margin-top:6px' });
@@ -1522,11 +1530,15 @@
       quick.appendChild(el('button', { class: 'alt', style: 'padding:6px 12px', onclick: function () { noteLines = noteLines.filter(function (x) { return x !== l; }); noteSaveId = newId(); drawNote(); } }, 'Remove'));
       var warn = noteBldgWarn(l);
       box.appendChild(el('div', { class: 'card' }, el('div', {}, l.name), el('div', { class: 'small' }, l.upc + ' | in the back: ' + l.qty + (l.bldg ? ' | Building ' + l.bldg : '')),
-        warn ? el('div', { class: 'msg err', style: 'margin:4px 0' }, warn) : null,
+        warn ? el('div', { class: 'msg err', style: 'margin:4px 0' }, warn) : null, warnEl,
         el('div', { style: 'display:flex;gap:8px;align-items:center;margin-top:6px' }, step('−', function () { noteSet(l, l.take - 1); }), inp, step('+', function () { noteSet(l, l.take + 1); })), quick));
     });
-    $('noteTotal').textContent = noteLines.length ? noteLines.length + ' products, ' + units + ' units' : '';
+    noteTotalDraw();
     $('noteSave').hidden = !noteLines.length;
+  }
+  function noteTotalDraw() {
+    var units = noteLines.reduce(function (s, l) { return s + l.take; }, 0);
+    $('noteTotal').textContent = noteLines.length ? noteLines.length + ' products, ' + units + ' units' : '';
   }
   function loadNotes() {
     ensureNote();
