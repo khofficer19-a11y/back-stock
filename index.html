@@ -263,6 +263,8 @@
       <button id="noteScan">Scan barcode</button>
       <button id="noteStop" class="alt" hidden>Stop camera</button>
       <div id="noteReader"></div>
+      <button id="notePoBtn" class="alt">Add a whole PO</button>
+      <div id="notePoList"></div>
       <label for="noteQ">Or type UPC or name</label>
       <input id="noteQ" type="search" autocomplete="off">
       <div id="noteResults"></div>
@@ -1750,6 +1752,33 @@
       { lux: true, date: n.at, meta: [['Released from', 'Building ' + n.bldg], ['To', 'Main floor'], ['Recipient', n.recipient], ['Released by', n.person]],
         sign: ['Released by: ' + n.person + '  (signature)', 'Received by: ' + n.recipient + '  (signature)'] });
   }
+  /* Add every line of one received PO to this note (like Send out > Send a whole PO). Quantities stay editable. */
+  function showNotePo() {
+    var box = $('notePoList');
+    if (box.firstChild) { clear(box); return; }
+    box.appendChild(el('div', { class: 'small' }, 'Loading...'));
+    swr('recvPos', { action: 'recvPos' }, function (d) {
+      if (!box.firstChild || tab !== 'note') return;
+      clear(box);
+      if (!d.pos.length) box.appendChild(el('div', { class: 'card' }, 'No POs loaded yet.'));
+      d.pos.forEach(function (p) {
+        box.appendChild(el('div', { class: 'item', onclick: function () {
+          say('');
+          api({ action: 'poSend', po: p.po }).then(function (v) {
+            if (!v.items.length) { say('Nothing from PO ' + v.po + ' is left in the back.'); return; }
+            v.items.forEach(function (it) {
+              var ex = noteLines.filter(function (l) { return l.pid === it.pid; })[0];
+              if (ex) ex.take = Math.min(noteCap(ex), it.send);
+              else noteLines.push(newNoteLine(it, it.send));
+            });
+            noteSaveId = newId(); clear(box); drawNote();
+            say('PO ' + v.po + ': ' + v.items.length + ' products added. Change any quantity below.', true);
+            try { $('noteLines').scrollIntoView({ block: 'start' }); } catch (e) { /* ignore */ }
+          }).catch(function (e) { say(e.message); });
+        } }, el('div', { class: 'txt' }, el('b', {}, 'PO ' + p.po + (p.bldg ? ' · Building ' + p.bldg : '')), el('div', { class: 'small' }, p.at)), el('div', { class: 'small' }, p.lines + ' lines')));
+      });
+    });
+  }
   function noteFind(body) {
     stopScan(); say(''); body.action = body.code ? 'lookup' : 'search';
     api(body).then(function (d) {
@@ -1987,6 +2016,7 @@
   $('noteStop').onclick = stopScan;
   $('noteSave').onclick = saveNote;
   $('noteBldg').onchange = drawNote;
+  $('notePoBtn').onclick = showNotePo;
   $('noteQ').onkeydown = function (e) { if (e.key === 'Enter' && $('noteQ').value.trim()) noteFind({ q: $('noteQ').value.trim() }); };
   $('noteQ').oninput = debounce(function () { var v = $('noteQ').value.trim(); if (v.length >= 3) noteFind({ q: v }); }, 600);
   $('stockScan').onclick = function () {
