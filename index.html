@@ -479,7 +479,7 @@
     var settle = o.show(o.fake, true);
     api(o.body).then(function (d) {
       busy = false; mut++; qcache = {}; cdel('recent');
-      applyQty(o.p, d.product.qty);
+      applyQty(o.p, d.product.qty); applyView(d.product);
       settle(d);
     }, function (e) {
       busy = false; mut++;
@@ -568,11 +568,12 @@
   function foundCard(p) {
     var box = $('foundResults'), id = newId(); clear(box);
     var qty = el('input', { type: 'number', inputmode: 'numeric', min: '1', step: '1', placeholder: 'How many did you find?' });
-    var nums = ['Aisle', 'Section', 'Shelf'].map(function (t) { return el('input', { type: 'number', inputmode: 'numeric', min: '1', max: '99', placeholder: t }); });
+    var nums = placeInputs();
     var add = el('button', {}, session.role === 'lead' ? 'Add to back stock' : 'Send for approval');
     add.onclick = function () {
       if (!/^\d+$/.test(qty.value) || Number(qty.value) < 1) { say('Type how many you found (1 or more).'); return; }
-      var parts = nums.map(function (n) { return n.value; }), shelf = parts.join('') ? parts.join('-') : '';
+      var sp = numsPlace(nums), shelf = sp.key || '';
+      if (sp.bad) { say('Fill all four shelf boxes (Building 1 to 3, Aisle, Section, Level 1 to 3), or leave all four empty.'); return; }
       run(add, function () {
         return api({ action: 'addFound', pid: p.pid, qty: qty.value, location: shelf, requestId: id }).then(function (d) {
           clear(box); $('foundQ').value = ''; cdel('found'); loadFound();
@@ -582,7 +583,7 @@
     };
     box.appendChild(el('div', { class: 'card' }, pic(p), el('div', {}, p.name), el('div', { class: 'small' }, p.upc),
       el('div', { class: 'small' }, 'In the back now: ' + p.qty + (p.loc ? ', ' + locText(p.loc) : '')), qty,
-      el('div', { class: 'small' }, 'Shelf (optional)'), el('div', { class: 'row' }, nums[0], nums[1], nums[2]), add));
+      el('div', { class: 'small' }, 'Shelf (optional): Building, Aisle, Section, Level (1 floor, 2 lower shelf, 3 upper shelf)'), el('div', { class: 'row' }, nums[0], nums[1], nums[2], nums[3]), add));
   }
 
   /* ---------- receiving check ---------- */
@@ -646,7 +647,7 @@
 
   function lineCard(l) {
     var lead = session.role === 'lead';
-    var card = el('div', { class: 'card' + (recvSel && !l.approved && !l.saving && recvPicked[l.pid] ? ' sel' : ''), 'data-pid': String(l.pid) }, pic(l), el('div', {}, l.name), el('div', { class: 'small' }, l.upc), locBlock(l));
+    var card = el('div', { class: 'card' + (recvSel && !l.approved && !l.saving && recvPicked[l.pid] ? ' sel' : ''), 'data-pid': String(l.pid) }, pic(l), el('div', {}, l.name), el('div', { class: 'small' }, l.upc), el('div', { class: 'small' }, 'Location'), el('b', {}, locText(l.loc)));
     if (recvSel && lead && !l.approved && !l.saving) {
       var tk = el('span', { class: 'tick' }, recvPicked[l.pid] ? '☑' : '☐');
       card.insertBefore(el('div', { class: 'tickRow', onclick: function () {
@@ -865,61 +866,166 @@
   }
 
   /* ---------- shelf location ---------- */
+  var LEVELS = ['', 'Floor', 'Lower shelf', 'Upper shelf'];
+  function isNum(s) { return /^\d+$/.test(s); }
+  /* '2-1-5-3' (building-aisle-section-level) in words; aisles 5 and 6 are zones */
+  function placeText(code) {
+    var m = /^(\d+)-(\d+)-(\d+)-(\d+)$/.exec(String(code || '').trim());
+    if (!m) return String(code || '');
+    var a = Number(m[2]), lv = Number(m[4]);
+    return 'Bldg ' + Number(m[1]) + ', ' + (a === 5 || a === 6 ? 'Zone ' : 'Aisle ') + a + ', Sec ' + Number(m[3]) + ', ' + (LEVELS[lv] || 'Level ' + lv);
+  }
   function locText(loc) {
     if (!loc) return 'No shelf yet';
-    return loc.split(', ').map(function (l) { var x = l.split('-'); return 'Aisle ' + x[0] + ', Section ' + x[1] + ', Shelf ' + x[2]; }).join(' and ');
+    return String(loc).split(', ').map(function (l) {
+      var x = l.split('-');
+      if (x.length === 4 && x.every(isNum)) return placeText(l);
+      if (x.length === 3 && x.every(isNum)) return 'Old shelf (no building): Aisle ' + x[0] + ', Section ' + x[1] + ', Shelf ' + x[2];
+      return l;
+    }).join(' and ');
+  }
+  /* same rule as the server: LOC-2-1-5-3, L2-1-5-3 or 2-1-5-3 gives '2-1-5-3', anything else gives '' */
+  function parsePlace(text) {
+    var m = /^(?:LOC-|L)?0*([1-3])-0*([1-9]\d?)-0*([1-9]\d?)-0*([1-3])$/.exec(String(text || '').trim().toUpperCase());
+    return m ? m[1] + '-' + m[2] + '-' + m[3] + '-' + m[4] : '';
+  }
+  function unplacedOf(p) { return typeof p.unplaced === 'number' ? p.unplaced : p.qty; }
+  function placesOf(p) { return (p.places || []).filter(function (x) { return x.q > 0; }); }
+  /* quantity in building b: placed there, plus not placed stock received there (first received building when several) */
+  function bQty(p, b) {
+    var n = (p.byB && p.byB[b]) || 0, rb = String(p.bldg || '').split(/[^0-9]+/).filter(Boolean);
+    if (rb.length && rb[0] === b) n += unplacedOf(p);
+    return n;
+  }
+  /* the number shown on a stock row: the building's or the not placed quantity when such a chip is on */
+  function rowQty(p) {
+    if (/^b\d$/.test(chip)) return bQty(p, chip.charAt(1));
+    if (chip === 'unplaced') return unplacedOf(p);
+    return p.qty;
+  }
+  function placeLine(p, onlyB) {
+    var pl = placesOf(p).filter(function (x) { return !onlyB || x.p.charAt(0) === onlyB; });
+    if (pl.length) return el('div', { class: 'small' }, pl.map(function (x) { return x.p + ' (' + x.q + ')'; }).join(', '));
+    return p.loc ? el('div', { class: 'small' }, locText(p.loc)) : null;
+  }
+  /* four boxes: Building, Aisle, Section, Level */
+  function placeInputs() {
+    return ['Building', 'Aisle', 'Section', 'Level'].map(function (t) {
+      return el('input', { type: 'number', inputmode: 'numeric', min: '1', max: (t === 'Building' || t === 'Level') ? '3' : '99', placeholder: t, style: 'padding:10px;text-align:center' });
+    });
+  }
+  /* the four boxes read as { empty: true }, { key: '2-1-5-3' } or { bad: true } */
+  function numsPlace(nums) {
+    var v = nums.map(function (n) { return n.value.trim(); });
+    if (!v.join('')) return { empty: true };
+    var k = parsePlace(v.join('-'));
+    return k ? { key: k } : { bad: true };
+  }
+  /* A fresh copy of a product view replaces the old one in the local stock list. */
+  function applyView(v) {
+    var hit = false;
+    allProducts.forEach(function (x) {
+      if (String(x.pid) !== String(v.pid)) return;
+      Object.keys(v).forEach(function (k) { x[k] = v[k]; });
+      hit = true;
+    });
+    if (hit) { try { localStorage.setItem('bs_stock', JSON.stringify(allProducts)); } catch (e) { /* storage full */ } }
   }
 
-  function locBlock(p) {
-    var label = el('b', {}, locText(p.loc)), body = el('div', { hidden: '' });
-    var open = el('button', { class: 'alt' }, p.loc ? 'Change shelf' : 'Put on a shelf');
+  /* Stock split on the product card: total, per building with its places, not placed. */
+  function splitBlock(p) {
+    var box = el('div', {}), pl = placesOf(p), unp = unplacedOf(p);
+    box.appendChild(el('div', { class: 'small' }, 'Location'));
+    if (!pl.length) { box.appendChild(el('b', {}, p.loc ? 'Old shelf: ' + locText(p.loc) : locText(p.loc))); return box; }
+    box.appendChild(el('b', {}, 'Total ' + p.qty));
+    Object.keys(p.byB || {}).sort().forEach(function (b) {
+      if (!(p.byB[b] > 0)) return;
+      box.appendChild(el('div', { style: 'margin-top:6px' }, el('b', {}, 'Building ' + b + ': ' + p.byB[b])));
+      pl.filter(function (x) { return x.p.charAt(0) === b; }).forEach(function (x) {
+        box.appendChild(el('div', { class: 'small' }, x.p + ' ' + placeText(x.p) + ': ' + x.q));
+      });
+    });
+    if (unp > 0) box.appendChild(el('div', { style: 'margin-top:6px' }, el('b', {}, 'Not placed: ' + unp)));
+    if (p.placesOver > 0) box.appendChild(el('div', { class: 'msg err' }, 'Places count ' + p.placesOver + ' more than stock. Ask a lead to recount.'));
+    return box;
+  }
+
+  /* Put stock on a shelf (or move it from another place). */
+  function putBlock(p, how) {
+    var unp = unplacedOf(p), pl = placesOf(p), srcs = [];
+    if (unp > 0) srcs.push({ key: 'unplaced', q: unp, label: 'Not placed (' + unp + ')' });
+    pl.forEach(function (x) { srcs.push({ key: x.p, q: x.q, label: x.p + ' (' + x.q + ')' }); });
+    var sel = srcs[0] || null, lastKey = '', lastId = '', cam = false;
+    var body = el('div', { hidden: '' }), open = el('button', { class: 'alt' }, 'Put on a shelf');
     var readerId = 'loc_' + p.pid, reader = el('div', { id: readerId });
-    var add = el('input', { type: 'checkbox' });
     var scan = el('button', {}, 'Scan shelf label');
-    var nums = ['Aisle', 'Section', 'Shelf'].map(function (t) { return el('input', { type: 'number', inputmode: 'numeric', min: '1', max: '99', placeholder: t }); });
-    var typed = el('button', { class: 'alt' }, 'Save typed shelf');
-    var lastKey = '', lastId = '';
-    function save(button, code) {
-      var mode = add.checked ? 'add' : 'set', key = mode + '|' + code;
-      /* same shelf tapped again after a lost connection keeps the same requestId, so it cannot save twice */
-      if (key !== lastKey) { lastKey = key; lastId = newId(); }
-      var reqId = lastId;
-      /* a clean typed/scanned aisle-section-shelf shows at once; anything else waits for the server */
-      if (!/^\d{1,2}-\d{1,2}-\d{1,2}$/.test(code)) {
-        run(button, function () {
-          return api({ action: 'setLoc', pid: p.pid, location: code, mode: mode, requestId: reqId }).then(function (d) {
-            lastKey = '';
-            p.loc = d.loc; applyLoc(p.pid, d.loc); cdel('recent'); label.textContent = locText(d.loc); body.hidden = true; open.textContent = 'Change shelf';
-            say('Shelf saved: ' + locText(d.loc), true);
-          });
-        });
-        return;
-      }
-      if (busy) { say('Still saving the last change. Wait a moment and tap again.'); return; }
-      var oldLoc = p.loc, oldOpen = open.textContent, parts = code.split('-').map(Number);
-      var norm = parts.join('-');
-      var guess = mode === 'add' && oldLoc ? (oldLoc.split(', ').indexOf(norm) >= 0 ? oldLoc : oldLoc + ', ' + norm) : norm;
-      busy = true; mut++; say('');
-      p.loc = guess; applyLoc(p.pid, guess);
-      label.textContent = locText(guess) + ' (saving...)'; body.hidden = true; open.textContent = 'Change shelf';
-      api({ action: 'setLoc', pid: p.pid, location: code, mode: mode, requestId: reqId }).then(function (d) {
-        busy = false; mut++; lastKey = ''; qcache = {}; cdel('recent');
-        p.loc = d.loc; applyLoc(p.pid, d.loc); label.textContent = locText(d.loc);
-        say('Shelf saved: ' + locText(d.loc), true);
-      }, function (e) {
-        busy = false; mut++;
-        p.loc = oldLoc; applyLoc(p.pid, oldLoc); label.textContent = locText(oldLoc); open.textContent = oldOpen; body.hidden = false;
-        say(e.message + ' The shelf was put back as it was.');
+    var nums = placeInputs(), where = el('div', { class: 'small' });
+    var qty = el('input', { type: 'number', inputmode: 'numeric', min: '1', step: '1', placeholder: 'How many?' });
+    var srcBox = el('div', { class: 'chips' }), save = el('button', {}, 'Save shelf');
+    if (sel) qty.value = String(sel.q);
+    qty.onfocus = function () { try { qty.select(); } catch (e) { /* ignore */ } };
+    qty.onclick = qty.onfocus;
+    function showWhere() { var r = numsPlace(nums); where.textContent = r.key ? placeText(r.key) : ''; }
+    nums.forEach(function (n) { n.oninput = showWhere; });
+    function drawSrc() {
+      clear(srcBox);
+      srcs.forEach(function (s) {
+        srcBox.appendChild(el('button', { class: s === sel ? 'on' : '', onclick: function () { sel = s; qty.value = String(s.q); drawSrc(); } }, s.label));
       });
     }
-    open.onclick = function () { body.hidden = !body.hidden; if (body.hidden) stopScan(); };
-    scan.onclick = function () { stopScan(); startScan({ reader: readerId, onCode: function (text) { save(scan, text); } }); };
-    typed.onclick = function () { save(typed, nums[0].value + '-' + nums[1].value + '-' + nums[2].value); };
+    function camOff() { cam = false; scan.textContent = 'Scan shelf label'; }
+    open.onclick = function () {
+      if (body.hidden) {
+        if (!sel) { say('Nothing in the back to put on a shelf.'); return; }
+        body.hidden = false; open.textContent = 'Close';
+      } else {
+        body.hidden = true; stopScan(); camOff(); open.textContent = 'Put on a shelf';
+      }
+    };
+    scan.onclick = function () {
+      if (cam) { stopScan(); camOff(); return; }
+      stopScan(); cam = true; scan.textContent = 'Stop camera';
+      startScan({ reader: readerId, onCode: function (text) {
+        camOff();
+        var k = parsePlace(text);
+        if (!k) { say('That code is not a shelf label (building, aisle, section, level). Scan the shelf label again.'); return; }
+        say('');
+        k.split('-').forEach(function (v, i) { nums[i].value = v; });
+        showWhere();
+      } });
+    };
+    save.onclick = function () {
+      var r = numsPlace(nums);
+      if (!r.key) { say('Scan the shelf label, or fill Building (1 to 3), Aisle, Section and Level (1 to 3).'); return; }
+      if (!sel) { say('Nothing in the back to put on a shelf.'); return; }
+      var n = qty.value.trim();
+      if (!isNum(n) || Number(n) < 1 || Number(n) > sel.q) { say('Type how many, from 1 to ' + sel.q + '.'); return; }
+      if (sel.key === r.key) { say('That is the same place.'); return; }
+      var num = Number(n), at = r.key, from = sel.key, key = from + '|' + at + '|' + num;
+      /* same save tapped again after a lost connection keeps the same requestId, so it cannot save twice */
+      if (key !== lastKey) { lastKey = key; lastId = newId(); }
+      var reqId = lastId;
+      run(save, function () {
+        return api({ action: 'putAway', pid: p.pid, place: at, qty: String(num), from: from, requestId: reqId }).then(function (d) {
+          lastKey = '';
+          cdel('recent'); applyView(d.product);
+          openProduct(d.product, how);
+          say('Saved: ' + num + ' at ' + placeText(at), true);
+        }, function (e) {
+          if (!/^No connection/.test(e.message)) lastKey = '';
+          throw e;
+        });
+      });
+    };
     body.appendChild(scan); body.appendChild(reader);
-    body.appendChild(el('div', { class: 'row' }, nums[0], nums[1], nums[2]));
-    body.appendChild(typed);
-    body.appendChild(el('label', {}, add, ' It is also still on the old shelf'));
-    return el('div', {}, el('div', { class: 'small' }, 'Location'), label, open, body);
+    body.appendChild(el('label', {}, 'Or type the shelf'));
+    body.appendChild(el('div', { class: 'row' }, nums[0], nums[1], nums[2], nums[3]));
+    body.appendChild(el('div', { class: 'small' }, 'Level: 1 floor, 2 lower shelf, 3 upper shelf'));
+    body.appendChild(where);
+    if (pl.length) { body.appendChild(el('label', {}, 'Move from')); body.appendChild(srcBox); drawSrc(); }
+    body.appendChild(el('label', {}, 'How many?'));
+    body.appendChild(qty); body.appendChild(save);
+    return el('div', {}, open, body);
   }
 
   /* ---------- home ---------- */
@@ -933,7 +1039,9 @@
 
   function drawHome(d) {
     clear($('homeTiles'));
-    [['Products', d.products], ['Units in back', d.units], ['Sent today', d.sentToday], ['No shelf yet', d.noShelf]].forEach(function (t) {
+    var tl = [['Products', d.products], ['Units in back', d.units], ['Sent today', d.sentToday], ['No shelf yet', d.noShelf]];
+    if (typeof d.unplacedUnits === 'number') tl.push(['Not placed', d.unplacedUnits]);
+    tl.forEach(function (t) {
       $('homeTiles').appendChild(el('div', { class: 'tile' }, el('b', {}, t[1]), el('span', {}, t[0])));
     });
     var box = $('feed'); clear(box);
@@ -1114,9 +1222,10 @@
             drawRecv();
             return;
           }
+          if (d.place) { shelfResults($('results'), d); return; }
           if (d.shelf) {
             listProducts($('results'), d.matches, 'scan');
-            say(locText(d.shelf) + ': ' + d.matches.length + ' products', true);
+            say((d.note ? d.note + '. ' : '') + locText(d.shelf) + ': ' + d.matches.length + ' products', true);
             return;
           }
           if (d.matches.length === 1) openProduct(d.matches[0], 'scan');
@@ -1251,11 +1360,21 @@
     });
   }
 
+  /* A scanned shelf label: the products on that shelf with the quantity at that shelf. */
+  function shelfResults(box, d) {
+    clear(box);
+    box.appendChild(el('div', { class: 'card' }, el('b', {}, 'Shelf ' + placeText(d.place) + ': ' + d.matches.length + (d.matches.length === 1 ? ' product' : ' products'))));
+    d.matches.forEach(function (p) {
+      box.appendChild(el('div', { class: 'item', onclick: function () { say(''); openProduct(p, 'scan'); } },
+        pic(p), el('div', { class: 'txt' }, p.name, el('div', { class: 'small' }, p.upc)), el('div', { class: 'q' }, p.placeQty)));
+    });
+  }
+
   function listProducts(box, products, how) {
     clear(box);
     if (!products.length) { box.appendChild(el('div', { class: 'card' }, 'Nothing found.')); return; }
     products.forEach(function (p) {
-      var tick = box.id === 'stockList' && selecting;
+      var inStock = box.id === 'stockList', tick = inStock && selecting;
       box.appendChild(el('div', { class: 'item' + (tick && picked[p.pid] ? ' sel' : ''), onclick: function () {
           say('');
           if (!tick) { openProduct(p, how); return; }
@@ -1264,8 +1383,8 @@
         } },
         tick ? el('div', { class: 'tick' }, picked[p.pid] ? '\u2611' : '\u2610') : null,
         pic(p),
-        el('div', { class: 'txt' }, p.name, el('div', { class: 'small' }, p.upc), p.bldg ? el('div', { class: 'small' }, 'Building ' + p.bldg) : null, p.loc ? el('div', { class: 'small' }, locText(p.loc)) : null),
-        el('div', { class: 'q' }, p.qty)));
+        el('div', { class: 'txt' }, p.name, el('div', { class: 'small' }, p.upc), p.bldg ? el('div', { class: 'small' }, 'Building ' + p.bldg) : null, placeLine(p, inStock && /^b\d$/.test(chip) ? chip.charAt(1) : '')),
+        el('div', { class: 'q' }, inStock ? rowQty(p) : p.qty)));
     });
   }
 
@@ -1285,25 +1404,36 @@
 
     var card = el('div', { class: 'card' },
       pic(p), el('div', {}, p.name), el('div', { class: 'small' }, p.upc),
-      el('div', { class: 'small' }, 'In the back'), el('div', { class: 'big' }, p.qty), locBlock(p));
+      el('div', { class: 'small' }, 'In the back'), el('div', { class: 'big' }, p.qty), splitBlock(p), putBlock(p, how));
 
     if (p.qty > 0) {
-      var number = el('input', { type: 'number', inputmode: 'numeric', min: '1', max: String(p.qty), step: '1', placeholder: 'How many?' });
-      var all = el('button', {}, 'Release All (' + p.qty + ')');
+      /* sources: only when there is more than one (not placed plus a place, or two places) is a choice offered */
+      var srcs = [], sel = null;
+      if (unplacedOf(p) > 0) srcs.push({ key: 'unplaced', q: unplacedOf(p), label: 'From not placed (' + unplacedOf(p) + ')' });
+      placesOf(p).forEach(function (x) { srcs.push({ key: x.p, q: x.q, label: 'From ' + x.p + ' (' + x.q + ')' }); });
+      if (srcs.length > 1) {
+        sel = srcs[0];
+        if (!(unplacedOf(p) > 0)) srcs.forEach(function (s) { if (s.q > sel.q) sel = s; });
+      }
+      var number = el('input', { type: 'number', inputmode: 'numeric', min: '1', max: String(sel ? sel.q : p.qty), step: '1', placeholder: 'How many?' });
+      var all = el('button', {}, sel ? 'Release all from this place (' + sel.q + ')' : 'Release All (' + p.qty + ')');
       var some = el('button', { class: 'alt' }, 'Release this number');
       var send = function (button, qty) {
-        var n = qty === 'ALL' ? p.qty : Number(qty);
-        if (!(n >= 1 && n <= p.qty)) {
+        var limit = sel ? sel.q : p.qty, n = qty === 'ALL' ? limit : Number(qty);
+        var reqBody = { action: 'release', pid: p.pid, qty: qty, how: how, requestId: releaseId };
+        if (sel) reqBody.place = sel.key;
+        if (!(n >= 1 && n <= limit)) {
+          if (sel) { say('Only ' + limit + ' there. Pick another source or type a smaller number.'); return; }
           /* more than we think is in the back: let the server decide, no guessing */
           run(button, function () {
-            return api({ action: 'release', pid: p.pid, qty: qty, how: how, requestId: releaseId }).then(function (d) { applyQty(p, d.product.qty); afterSave(d); });
+            return api(reqBody).then(function (d) { applyQty(p, d.product.qty); afterSave(d); });
           });
           return;
         }
         optWrite({
           p: p, before: p.qty, newQty: p.qty - n,
           fake: { action: 'RELEASE', change: -n, product: copyWith(p, 'qty', p.qty - n), entryId: null },
-          body: { action: 'release', pid: p.pid, qty: qty, how: how, requestId: releaseId },
+          body: reqBody,
           show: afterSave,
           back: function (e) { openProduct(p, how, keepIds(e)); }
         });
@@ -1313,6 +1443,23 @@
         if (!/^\d+$/.test(number.value) || Number(number.value) < 1) { say('Type a whole number above 0.'); return; }
         send(some, number.value);
       };
+      if (sel) {
+        var srcBox = el('div', { class: 'chips' });
+        var drawSrc = function () {
+          clear(srcBox);
+          srcs.forEach(function (s) {
+            srcBox.appendChild(el('button', { class: s === sel ? 'on' : '', onclick: function () {
+              if (s !== sel) { sel = s; releaseId = newId(); }
+              all.textContent = 'Release all from this place (' + sel.q + ')';
+              number.setAttribute('max', String(sel.q));
+              drawSrc();
+            } }, s.label));
+          });
+        };
+        drawSrc();
+        card.appendChild(el('label', {}, 'Release from'));
+        card.appendChild(srcBox);
+      }
       card.appendChild(all); card.appendChild(number); card.appendChild(some);
     }
 
@@ -1403,21 +1550,25 @@
   function filtered() {
     var words = $('filter').value.toLowerCase().split(/\s+/).filter(Boolean);
     return allProducts.filter(function (p) {
-      var keep = chip === 'empty' ? p.qty === 0 : p.qty > 0 && (chip !== 'noshelf' || !p.loc) && (chip !== 'low' || p.qty <= 2);
-      var hay = (p.name + ' ' + p.upc + ' ' + locText(p.loc)).toLowerCase();
+      var keep;
+      if (chip === 'empty') keep = p.qty === 0;
+      else if (/^b\d$/.test(chip)) keep = bQty(p, chip.charAt(1)) > 0;
+      else if (chip === 'unplaced') keep = p.qty > 0 && unplacedOf(p) > 0;
+      else keep = p.qty > 0 && (chip !== 'noshelf' || !p.loc) && (chip !== 'low' || p.qty <= 2);
+      var hay = (p.name + ' ' + p.upc + ' ' + locText(p.loc) + ' ' + placesOf(p).map(function (x) { return x.p; }).join(' ')).toLowerCase();
       return keep && words.every(function (w) { return hay.indexOf(w) >= 0; });
     }).sort(function (a, b) { return chip === 'most' ? b.qty - a.qty : 0; });
   }
   var chip = 'all';
   function drawChips() {
     clear($('chips'));
-    [['all', 'All'], ['most', 'Most stock'], ['low', 'Low (2 or less)'], ['noshelf', 'No shelf'], ['empty', 'Empty']].forEach(function (c) {
+    [['all', 'All'], ['most', 'Most stock'], ['low', 'Low (2 or less)'], ['noshelf', 'No shelf'], ['b1', 'Bldg 1'], ['b2', 'Bldg 2'], ['b3', 'Bldg 3'], ['unplaced', 'Not placed'], ['empty', 'Empty']].forEach(function (c) {
       $('chips').appendChild(el('button', { class: chip === c[0] ? 'on' : '', onclick: function () { chip = c[0]; shown = 40; drawStock(); } }, c[1]));
     });
   }
   function drawStock() {
     drawChips();
-    var rows = filtered(), units = rows.reduce(function (n, p) { return n + p.qty; }, 0);
+    var rows = filtered(), units = rows.reduce(function (n, p) { return n + rowQty(p); }, 0);
     $('stockTotal').textContent = rows.length + ' products, ' + units + ' units';
     var have = allProducts.filter(function (p) { return p.qty > 0; });
     clear($('tiles'));
@@ -1466,8 +1617,8 @@
     var rows = filtered();
     if (!rows.length) { say('Nothing to print yet.'); return; }
     printReport('Backstock Building Inventory', ['#', 'Product', 'UPC', 'Bldg', 'Shelf', 'Qty'],
-      rows.map(function (p, i) { return [i + 1, p.name, p.upc, p.bldg ? p.bldg : '', p.loc ? p.loc : '', p.qty]; }),
-      rows.length + ' products, ' + rows.reduce(function (n, p) { return n + p.qty; }, 0) + ' units. Shelf = aisle-section-shelf.');
+      rows.map(function (p, i) { return [i + 1, p.name, p.upc, p.bldg ? p.bldg : '', placesOf(p).length ? placesOf(p).map(function (x) { return x.p + ' (' + x.q + ')'; }).join(', ') : (p.loc ? p.loc : ''), rowQty(p)]; }),
+      rows.length + ' products, ' + rows.reduce(function (n, p) { return n + rowQty(p); }, 0) + ' units. Shelf = building-aisle-section-level (quantity).');
   }
   function printRecv() {
     var lead = session.role === 'lead';
@@ -1499,12 +1650,37 @@
     say('');
     if (!(p.qty > 0)) { say(p.name + ' has none in the back.'); return; }
     var ex = noteLines.filter(function (l) { return l.pid === p.pid; })[0];
-    if (ex) ex.take = Math.min(ex.take + 1, ex.qty);
-    else noteLines.push({ pid: p.pid, name: p.name, upc: p.upc, qty: p.qty, bldg: p.bldg || '', take: 1 });
+    if (ex) ex.take = Math.min(ex.take + 1, noteCap(ex));
+    else noteLines.push(newNoteLine(p, 1));
     noteSaveId = newId(); clear($('noteResults')); $('noteQ').value = ''; drawNote();
   }
+  function newNoteLine(p, take) {
+    return { pid: p.pid, name: p.name, upc: p.upc, qty: p.qty, bldg: p.bldg || '', take: take, places: placesOf(p), unplaced: unplacedOf(p), place: '' };
+  }
+  /* places of this line that are in the note's building (none offered until a building is chosen) */
+  function noteInB(l) {
+    var b = $('noteBldg').value;
+    return b ? (l.places || []).filter(function (x) { return x.p.charAt(0) === b; }) : [];
+  }
+  /* most that can be taken with the chosen place; Auto = not placed plus the places of the note's building */
+  function noteCap(l) {
+    if (l.place === 'unplaced') return Math.min(l.qty, l.unplaced);
+    if (l.place) {
+      var hit = noteInB(l).filter(function (x) { return x.p === l.place; })[0];
+      return hit ? Math.min(l.qty, hit.q) : 0;
+    }
+    if (!$('noteBldg').value) return l.qty;
+    return Math.min(l.qty, l.unplaced + noteInB(l).reduce(function (s, x) { return s + x.q; }, 0));
+  }
+  /* a choice that is no longer valid goes back to Auto; the quantity never stays above the limit */
+  function noteFix(l) {
+    if (l.place === 'unplaced' && !(l.unplaced > 0)) l.place = '';
+    else if (l.place && l.place !== 'unplaced' && !noteInB(l).some(function (x) { return x.p === l.place; })) l.place = '';
+    var cap = noteCap(l);
+    if (l.take > cap) l.take = cap;
+  }
   function noteSet(l, n) {
-    l.take = Math.max(0, Math.min(l.qty, Math.floor(Number(n) || 0)));
+    l.take = Math.max(0, Math.min(noteCap(l), Math.floor(Number(n) || 0)));
     noteSaveId = newId(); drawNote();
   }
   function drawNote() {
@@ -1512,24 +1688,33 @@
     $('tab-note').querySelector('h3').textContent = d ? 'Release note ' + d.serial : 'New release note';
     var units = 0;
     noteLines.forEach(function (l) {
+      noteFix(l);
+      var cap = noteCap(l);
       units += l.take;
-      var warnEl = el('div', { class: 'small', style: 'color:#b00020' });
-      var inp = el('input', { type: 'number', inputmode: 'numeric', min: '0', max: String(l.qty), step: '1', value: String(l.take), style: 'width:80px;text-align:center;font-size:20px;padding:10px' });
+      var warnEl = el('div', { class: 'small', style: 'color:#b00020' }, cap === 0 && l.qty > 0 ? 'Nothing available for this choice.' : '');
+      var opts = [{ v: '', t: 'Auto' }];
+      noteInB(l).forEach(function (x) { opts.push({ v: x.p, t: x.p + ' (' + x.q + ')' }); });
+      if ((l.places || []).length && l.unplaced > 0) opts.push({ v: 'unplaced', t: 'Not placed (' + l.unplaced + ')' });
+      var pick = el('select', { style: 'width:100%;padding:10px;font-size:16px;margin-top:6px' });
+      opts.forEach(function (o) { pick.appendChild(el('option', { value: o.v }, o.t)); });
+      pick.value = l.place;
+      pick.onchange = function () { l.place = pick.value; noteSaveId = newId(); drawNote(); };
+      var inp = el('input', { type: 'number', inputmode: 'numeric', min: '0', max: String(cap), step: '1', value: String(l.take), style: 'width:80px;text-align:center;font-size:20px;padding:10px' });
       /* Typing replaces the old number (select on tap) and counts live, so Save never uses a stale 1. */
       inp.onfocus = function () { try { inp.select(); } catch (e) { /* ignore */ } };
       inp.onclick = inp.onfocus;
       inp.oninput = function () {
-        l.take = Math.max(0, Math.min(l.qty, Math.floor(Number(inp.value) || 0))); noteSaveId = newId(); noteTotalDraw();
-        warnEl.textContent = Number(inp.value) > l.qty ? 'Only ' + l.qty + ' in the back.' : '';
+        l.take = Math.max(0, Math.min(cap, Math.floor(Number(inp.value) || 0))); noteSaveId = newId(); noteTotalDraw();
+        warnEl.textContent = Number(inp.value) > cap ? 'Only ' + cap + ' available for this choice.' : '';
       };
       inp.onchange = function () { noteSet(l, inp.value); };
       var step = function (label, fn) { return el('button', { class: 'alt', style: 'width:56px;font-size:24px;padding:8px', onclick: fn }, label); };
       var quick = el('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;margin-top:6px' });
-      [5, 10, 25].forEach(function (n) { if (n < l.qty) quick.appendChild(el('button', { class: 'alt', style: 'padding:6px 12px', onclick: function () { noteSet(l, l.take + n); } }, '+' + n)); });
-      quick.appendChild(el('button', { class: 'alt', style: 'padding:6px 12px', onclick: function () { noteSet(l, l.qty); } }, 'All ' + l.qty));
+      [5, 10, 25].forEach(function (n) { if (n < cap) quick.appendChild(el('button', { class: 'alt', style: 'padding:6px 12px', onclick: function () { noteSet(l, l.take + n); } }, '+' + n)); });
+      quick.appendChild(el('button', { class: 'alt', style: 'padding:6px 12px', onclick: function () { noteSet(l, cap); } }, 'All ' + cap));
       quick.appendChild(el('button', { class: 'alt', style: 'padding:6px 12px', onclick: function () { noteLines = noteLines.filter(function (x) { return x !== l; }); noteSaveId = newId(); drawNote(); } }, 'Remove'));
       var warn = noteBldgWarn(l);
-      box.appendChild(el('div', { class: 'card' }, el('div', {}, l.name), el('div', { class: 'small' }, l.upc + ' | in the back: ' + l.qty + (l.bldg ? ' | Building ' + l.bldg : '')),
+      box.appendChild(el('div', { class: 'card' }, el('div', {}, l.name), el('div', { class: 'small' }, l.upc + ' | in the back: ' + l.qty + (l.bldg ? ' | Building ' + l.bldg : '')), pick,
         warn ? el('div', { class: 'msg err', style: 'margin:4px 0' }, warn) : null, warnEl,
         el('div', { style: 'display:flex;gap:8px;align-items:center;margin-top:6px' }, step('−', function () { noteSet(l, l.take - 1); }), inp, step('+', function () { noteSet(l, l.take + 1); })), quick));
     });
@@ -1600,8 +1785,8 @@
           if (!t.cb.checked) return;
           var n = Math.floor(Number(t.rq.value) || 0) || all || 1, take = Math.max(1, Math.min(t.p.qty, n));
           var ex = noteLines.filter(function (l) { return l.pid === t.p.pid; })[0];
-          if (ex) ex.take = Math.min(ex.qty, take);
-          else noteLines.push({ pid: t.p.pid, name: t.p.name, upc: t.p.upc, qty: t.p.qty, bldg: t.p.bldg || '', take: take });
+          if (ex) ex.take = Math.min(noteCap(ex), take);
+          else noteLines.push(newNoteLine(t.p, take));
         });
         noteSaveId = newId(); clear(box); $('noteQ').value = ''; drawNote();
         try { $('noteLines').scrollIntoView({ block: 'start' }); } catch (e) { /* ignore */ }
@@ -1618,7 +1803,7 @@
     if (!lines.length) { say('Add at least one product with a quantity above 0.'); return; }
     run(b, function () {
       return api({ action: 'noteSave', serial: d.serial, building: $('noteBldg').value, recipient: $('noteTo').value.trim(), requestId: noteSaveId,
-        items: lines.map(function (l) { return { pid: l.pid, qty: l.take }; }) })
+        items: lines.map(function (l) { return { pid: l.pid, qty: l.take, place: l.place || '' }; }) })
         .then(function (r) {
           lines.forEach(function (l) { applyQty({ pid: l.pid }, l.qty - l.take); });
           setNoteDraft(null); noteLines = []; noteSaveId = newId(); $('noteTo').value = ''; cdel('notes'); cdel('recent');
@@ -1809,6 +1994,7 @@
     startScan({ reader: 'stockReader', onCode: function (text, format) {
       api({ action: 'lookup', code: text, format: format }).then(function (d) {
         var box = $('stockScanOut'); clear(box);
+        if (d.place) { shelfResults(box, d); return; }
         if (!d.matches.length) { say('Code ' + d.code + ' is not in back stock (0 here).'); return; }
         listProducts(box, d.matches, 'scan');
         say(d.matches.length === 1 ? d.matches[0].name + ': ' + d.matches[0].qty + ' in the back' : d.matches.length + ' products found', true);
